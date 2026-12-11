@@ -1,0 +1,693 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
+package app.compressor.ui
+
+import android.graphics.Matrix
+import android.graphics.Rect
+import android.net.Uri
+import android.view.TextureView
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Compare
+import androidx.compose.material.icons.filled.ViewAgenda
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
+import app.compressor.GifFrames
+import app.compressor.ImageCompressor
+import app.compressor.MediaEntry
+import app.compressor.MediaKind
+import app.compressor.formatSize
+import app.compressor.formatPercent
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/** Zoom/pan shared by both sides of a comparison so they always show the same spot. */
+@Stable
+class ZoomState {
+    var scale by mutableFloatStateOf(1f)
+        private set
+    var offset by mutableStateOf(Offset.Zero)
+        private set
+    var size: IntSize = IntSize.Zero
+    /** Width/height of the picture, so panning stops at its edges instead of drifting into the letterbox. */
+    var contentAspect: Float = 0f
+
+    fun transform(centroid: Offset, pan: Offset, zoom: Float) {
+        val c = centroid - Offset(size.width / 2f, size.height / 2f)
+        val newScale = (scale * zoom).coerceIn(1f, 16f)
+        val k = newScale / scale
+        offset = clamp(c - (c - offset) * k + pan, newScale)
+        scale = newScale
+    }
+
+    fun doubleTap(at: Offset) {
+        if (scale > 1.05f) reset() else transform(at, Offset.Zero, 4f)
+    }
+
+    fun reset() {
+        scale = 1f
+        offset = Offset.Zero
+    }
+
+    private fun clamp(o: Offset, s: Float): Offset {
+        val w = size.width.toFloat()
+        val h = size.height.toFloat()
+        var cw = w
+        var ch = h
+        if (contentAspect > 0f && w > 0f && h > 0f) {
+            if (w / h > contentAspect) cw = h * contentAspect else ch = w / contentAspect
+        }
+        val mx = ((cw * s - w) / 2f).coerceAtLeast(0f)
+        val my = ((ch * s - h) / 2f).coerceAtLeast(0f)
+        return Offset(o.x.coerceIn(-mx, mx), o.y.coerceIn(-my, my))
+    }
+}
+
+internal fun Modifier.zoomInput(state: ZoomState) = this
+    .onSizeChanged { state.size = it }
+    .pointerInput(state) { detectTransformGestures { c, pan, zoom, _ -> state.transform(c, pan, zoom) } }
+    .pointerInput(state) { detectTapGestures(onDoubleTap = { state.doubleTap(it) }) }
+
+@Composable
+fun CompareScreen(entry: MediaEntry, onBack: () -> Unit) {
+    var sideBySide by rememberSaveable { mutableStateOf(false) }
+    var showHelp by remember { mutableStateOf(false) }
+    val zoom = remember { ZoomState() }
+
+    Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            // Compact header: back, name + savings, view mode, help.
+            Row(
+                Modifier.fillMaxWidth().statusBarsPadding().height(52.dp).padding(end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
+                Column(Modifier.weight(1f)) {
+                    Text(entry.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val gained = entry.savedBytes > 0
+                    Text(
+                        "${formatSize(entry.originalSize)} → ${formatSize(entry.compressedSize)}" +
+                            if (gained) " · −${formatPercent(entry.savedPercent)}" else " · not smaller",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (gained) SavedColor else WarnAmber,
+                        maxLines = 1,
+                    )
+                }
+                ModeButton(Icons.Filled.Compare, "Slider", selected = !sideBySide) { sideBySide = false }
+                ModeButton(Icons.Filled.ViewAgenda, "Side by side", selected = sideBySide) { sideBySide = true }
+                IconButton(onClick = { showHelp = true }) { Icon(Icons.AutoMirrored.Outlined.HelpOutline, "Help") }
+            }
+            // Black all the way down; the inset keeps content clear of the gesture bar without a visible bar.
+            Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black).navigationBarsPadding()) {
+                when (entry.kind) {
+                    MediaKind.IMAGE -> ImageCompare(entry, sideBySide, zoom)
+                    MediaKind.VIDEO -> VideoCompare(entry, sideBySide, zoom)
+                    MediaKind.GIF -> GifCompare(entry, sideBySide, zoom)
+                }
+                if (zoom.scale > 1.01f) {
+                    Surface(
+                        onClick = zoom::reset,
+                        shape = RoundedCornerShape(50),
+                        color = Color.Black.copy(alpha = 0.6f),
+                        contentColor = Color.White,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
+                    ) {
+                        Row(Modifier.padding(start = 12.dp, end = 8.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(String.format(Locale.US, "%.1f×", zoom.scale), style = MaterialTheme.typography.labelLarge)
+                            Spacer(Modifier.width(4.dp))
+                            Icon(Icons.Filled.Close, "Reset zoom", modifier = Modifier.size(16.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showHelp) HelpDialog(entry, onDismiss = { showHelp = false })
+}
+
+@Composable
+private fun ModeButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, selected: Boolean, onClick: () -> Unit) {
+    IconButton(
+        onClick = onClick,
+        colors = if (selected) {
+            IconButtonDefaults.iconButtonColors(
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+        } else {
+            IconButtonDefaults.iconButtonColors()
+        },
+    ) { Icon(icon, label) }
+}
+
+@Composable
+private fun HelpDialog(entry: MediaEntry, onDismiss: () -> Unit) {
+    fun dims(w: Int, h: Int) = if (w > 0 && h > 0) " · ${w}×$h" else ""
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Got it") } },
+        title = { Text("Comparing") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(entry.name, fontWeight = FontWeight.SemiBold)
+                Text("Original: ${formatSize(entry.originalSize)}${dims(entry.originalWidth, entry.originalHeight)}")
+                Text("Compressed: ${formatSize(entry.compressedSize)}${dims(entry.outputWidth, entry.outputHeight)}")
+                if (entry.savedBytes > 0) {
+                    Text("Saved ${formatSize(entry.savedBytes)} (${formatPercent(entry.savedPercent)} smaller)", color = SavedColor)
+                } else {
+                    Text("Not smaller, not saved.", color = WarnAmber)
+                }
+                Spacer(Modifier.height(6.dp))
+                HelpLine(Icons.Filled.Compare, "Slider: original left, compressed right")
+                HelpLine(Icons.Filled.ViewAgenda, "Side by side")
+                Text("• Pinch or double-tap to zoom")
+                Text("• Tap 2.5× to reset zoom")
+                if (entry.kind == MediaKind.VIDEO) {
+                    Text("• Tap 1× for slow motion")
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun HelpLine(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String) {
+    Row(verticalAlignment = Alignment.Top) {
+        Icon(icon, null, modifier = Modifier.size(18.dp).padding(top = 2.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(text)
+    }
+}
+
+// ---------------------------------------------------------------- Images
+
+@Composable
+private fun ImageCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState) {
+    val context = LocalContext.current
+    var pair by remember(entry.id) { mutableStateOf<Pair<ImageBitmap, ImageBitmap>?>(null) }
+    var error by remember(entry.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(entry.id, entry.outputFile) {
+        try {
+            pair = withContext(Dispatchers.IO) {
+                // 4096px keeps both bitmaps drawable while leaving real pixels to zoom into.
+                val a = ImageCompressor.decodeOriented(context, entry.originalSource(), 4096).asImageBitmap()
+                val b = ImageCompressor.decodeOriented(context, Uri.fromFile(File(entry.outputFile!!)), 4096).asImageBitmap()
+                a to b
+            }
+        } catch (t: Throwable) {
+            error = t.message ?: "Could not load images"
+        }
+    }
+    val p = pair
+    if (p != null) zoom.contentAspect = p.first.width.toFloat() / p.first.height
+    when {
+        error != null -> Text(error!!, color = ErrorRed, modifier = Modifier.padding(16.dp))
+        p == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        sideBySide -> SideBySide(
+            zoom, p.first.width.toFloat() / p.first.height,
+            first = { ZoomedImage(p.first, zoom) },
+            second = { ZoomedImage(p.second, zoom) },
+        )
+        else -> SliderCompare(zoom) { divider ->
+            ZoomedImage(p.first, zoom)
+            Box(Modifier.fillMaxSize().drawWithContent { clipRect(left = size.width * divider) { this@drawWithContent.drawContent() } }) {
+                ZoomedImage(p.second, zoom)
+            }
+        }
+    }
+}
+
+/**
+ * Both GIFs play in step by time (the compressed one may have fewer frames), with play/pause and a seek bar
+ * to scrub through them together.
+ */
+@Composable
+private fun GifCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState) {
+    val context = LocalContext.current
+    var pair by remember(entry.id) { mutableStateOf<Pair<GifFrames, GifFrames>?>(null) }
+    var error by remember(entry.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(entry.id, entry.outputFile) {
+        try {
+            pair = withContext(Dispatchers.IO) {
+                GifFrames.load(context, entry.originalSource(), 64L * 1024 * 1024) to
+                    GifFrames.load(context, Uri.fromFile(File(entry.outputFile!!)), 64L * 1024 * 1024)
+            }
+        } catch (t: Throwable) {
+            error = t.message ?: "Could not load GIFs"
+        }
+    }
+    DisposableEffect(entry.id) { onDispose { pair?.let { (a, b) -> (a.frames + b.frames).forEach { it.recycle() } } } }
+    val p = pair
+    when {
+        error != null -> Text(error!!, color = ErrorRed, modifier = Modifier.padding(16.dp))
+        p == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+        else -> {
+            val (a, b) = p
+            val aImages = remember(a) { a.frames.map { it.asImageBitmap() } }
+            val bImages = remember(b) { b.frames.map { it.asImageBitmap() } }
+            val duration = a.durationMs.coerceAtLeast(1)
+            var position by remember { mutableLongStateOf(0L) }
+            var playing by remember { mutableStateOf(true) }
+            var scrubbing by remember { mutableStateOf(false) }
+            LaunchedEffect(playing, scrubbing) {
+                if (!playing || scrubbing) return@LaunchedEffect
+                var last = withFrameNanos { it }
+                while (true) {
+                    val now = withFrameNanos { it }
+                    position = (position + (now - last) / 1_000_000) % duration
+                    last = now
+                }
+            }
+            val fa = aImages[a.frameAt(position).coerceIn(0, aImages.lastIndex)]
+            val fb = bImages[b.frameAt(position * b.durationMs / duration).coerceIn(0, bImages.lastIndex)]
+            val aspect = a.width.toFloat() / a.height
+            zoom.contentAspect = aspect
+            Column(Modifier.fillMaxSize()) {
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    if (sideBySide) {
+                        SideBySide(zoom, aspect, first = { ZoomedImage(fa, zoom) }, second = { ZoomedImage(fb, zoom) })
+                    } else {
+                        SliderCompare(zoom) { divider ->
+                            ZoomedImage(fa, zoom)
+                            Box(Modifier.fillMaxSize().drawWithContent { clipRect(left = size.width * divider) { this@drawWithContent.drawContent() } }) {
+                                ZoomedImage(fb, zoom)
+                            }
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { playing = !playing }) {
+                        Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pause" else "Play", tint = Color.White)
+                    }
+                    ScrubBar(
+                        fraction = (position.toFloat() / duration).coerceIn(0f, 1f),
+                        onScrub = { scrubbing = true; position = (it * duration).toLong().coerceAtMost(duration - 1) },
+                        onScrubEnd = { scrubbing = false },
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        clock(position, millis = duration < 60_000),
+                        color = Color.White, style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(start = 8.dp, end = 4.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ZoomedImage(bitmap: ImageBitmap, zoom: ZoomState) {
+    Image(
+        bitmap = bitmap,
+        contentDescription = null,
+        contentScale = ContentScale.Fit,
+        // Show crisp pixels when zoomed in so compression artifacts are visible, not smoothed over.
+        filterQuality = if (zoom.scale >= 2.5f) FilterQuality.None else FilterQuality.Medium,
+        modifier = Modifier.fillMaxSize().graphicsLayer {
+            scaleX = zoom.scale
+            scaleY = zoom.scale
+            translationX = zoom.offset.x
+            translationY = zoom.offset.y
+        },
+    )
+}
+
+// ---------------------------------------------------------------- Layouts
+
+/** One pane: [content] stacked under a draggable divider; left of the line is original, right is compressed. */
+@Composable
+private fun SliderCompare(zoom: ZoomState, content: @Composable BoxScope.(divider: Float) -> Unit) {
+    var divider by rememberSaveable { mutableFloatStateOf(0.5f) }
+    var width by remember { mutableFloatStateOf(1f) }
+    val density = LocalDensity.current
+    val handleWidth = 48.dp
+    Box(Modifier.fillMaxSize().clipToBounds().onSizeChanged { width = it.width.toFloat() }) {
+        content(divider)
+        Box(Modifier.matchParentSize().zoomInput(zoom))
+        Label("Original", Modifier.align(Alignment.TopStart))
+        Label("Compressed", Modifier.align(Alignment.TopEnd))
+        val handlePx = with(density) { handleWidth.toPx() }
+        Box(
+            Modifier
+                .offset { IntOffset((width * divider - handlePx / 2).roundToInt(), 0) }
+                .width(handleWidth)
+                .fillMaxHeight()
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures { change, dx ->
+                        change.consume()
+                        divider = (divider + dx / width).coerceIn(0f, 1f)
+                    }
+                },
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val cx = size.width / 2
+                drawLine(Color.White, Offset(cx, 0f), Offset(cx, size.height), strokeWidth = 2.dp.toPx())
+                drawCircle(Color.White, radius = 16.dp.toPx(), center = Offset(cx, size.height / 2))
+                val r = 6.dp.toPx()
+                val y = size.height / 2
+                val arrow = Color(0xFF101418)
+                drawLine(arrow, Offset(cx - 3, y), Offset(cx - 3 - r, y), 2.dp.toPx())
+                drawLine(arrow, Offset(cx + 3, y), Offset(cx + 3 + r, y), 2.dp.toPx())
+                drawLine(arrow, Offset(cx - 3 - r, y), Offset(cx - 3 - r / 2, y - r / 2), 2.dp.toPx())
+                drawLine(arrow, Offset(cx - 3 - r, y), Offset(cx - 3 - r / 2, y + r / 2), 2.dp.toPx())
+                drawLine(arrow, Offset(cx + 3 + r, y), Offset(cx + 3 + r / 2, y - r / 2), 2.dp.toPx())
+                drawLine(arrow, Offset(cx + 3 + r, y), Offset(cx + 3 + r / 2, y + r / 2), 2.dp.toPx())
+            }
+        }
+    }
+}
+
+/**
+ * Two panes with synced zoom, packed together in the middle of the screen: tall pictures next to each other,
+ * wide ones one above the other. "Original" sits above the pair and "Compressed" below it. One gesture layer
+ * covers both panes, so a pinch can start with a finger on each. [aspect] is the picture's width/height.
+ */
+@Composable
+private fun SideBySide(zoom: ZoomState, aspect: Float, first: @Composable () -> Unit, second: @Composable () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val a = if (aspect > 0f) aspect else 16f / 9f
+        val sideways = a < 1f
+        val gap = 2.dp
+        val labelSpace = 40.dp
+        val availH = maxHeight - labelSpace * 2
+        // Each pane is exactly the picture's shape, as large as fits.
+        val paneW: Dp
+        val paneH: Dp
+        if (sideways) {
+            val w = minOf((maxWidth - gap) / 2, availH * a)
+            paneW = w; paneH = w / a
+        } else {
+            val h = minOf((availH - gap) / 2, maxWidth / a)
+            paneH = h; paneW = h * a
+        }
+        val density = LocalDensity.current
+        val step = with(density) { (if (sideways) paneW + gap else paneH + gap).toPx() }
+        val paneSizePx = with(density) { IntSize(paneW.roundToPx(), paneH.roundToPx()) }
+        zoom.size = paneSizePx
+
+        // Maps a point on the pair to the same point within one pane (both panes show the same spot).
+        fun toPane(p: Offset): Offset = if (sideways) {
+            Offset(if (p.x >= step) p.x - step else p.x, p.y)
+        } else {
+            Offset(p.x, if (p.y >= step) p.y - step else p.y)
+        }
+
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            val pairW = if (sideways) paneW * 2 + gap else paneW
+            Box(Modifier.width(pairW).height(labelSpace), contentAlignment = Alignment.BottomStart) {
+                Label("Original", Modifier)
+            }
+            Box {
+                if (sideways) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        Box(Modifier.size(paneW, paneH).clipToBounds()) { first() }
+                        Box(Modifier.size(paneW, paneH).clipToBounds()) { second() }
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+                        Box(Modifier.size(paneW, paneH).clipToBounds()) { first() }
+                        Box(Modifier.size(paneW, paneH).clipToBounds()) { second() }
+                    }
+                }
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .pointerInput(zoom, sideways, step) {
+                            detectTransformGestures { c, pan, z, _ -> zoom.transform(toPane(c), pan, z) }
+                        }
+                        .pointerInput(zoom, sideways, step) {
+                            detectTapGestures(onDoubleTap = { zoom.doubleTap(toPane(it)) })
+                        },
+                )
+            }
+            Box(Modifier.width(pairW).height(labelSpace), contentAlignment = if (sideways) Alignment.TopEnd else Alignment.TopStart) {
+                Label("Compressed", Modifier)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Label(text: String, modifier: Modifier) {
+    Text(
+        text,
+        color = Color.White,
+        style = MaterialTheme.typography.labelMedium,
+        modifier = modifier
+            .padding(8.dp)
+            .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    )
+}
+
+// ---------------------------------------------------------------- Videos
+
+@Composable
+private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState) {
+    val context = LocalContext.current
+    val original = remember(entry.id) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(entry.originalSource()))
+            repeatMode = Player.REPEAT_MODE_ALL
+            setSeekParameters(SeekParameters.EXACT)
+            prepare()
+        }
+    }
+    val compressed = remember(entry.id) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(Uri.fromFile(File(entry.outputFile!!))))
+            repeatMode = Player.REPEAT_MODE_ALL
+            setSeekParameters(SeekParameters.EXACT)
+            volume = 0f // only hear the original
+            prepare()
+        }
+    }
+    var aspect by remember { mutableFloatStateOf(16f / 9f) }
+    var playing by remember { mutableStateOf(false) }
+    var position by remember { mutableLongStateOf(0L) }
+    var duration by remember { mutableLongStateOf(0L) }
+    var seeking by remember { mutableStateOf(false) }
+    var speed by remember { mutableFloatStateOf(1f) }
+
+    DisposableEffect(entry.id) {
+        val listener = object : Player.Listener {
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    aspect = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+                }
+            }
+        }
+        original.addListener(listener)
+        onDispose {
+            original.removeListener(listener)
+            original.release()
+            compressed.release()
+        }
+    }
+
+    // Poll position and keep the compressed player in step with the original.
+    LaunchedEffect(entry.id) {
+        var tick = 0
+        while (true) {
+            if (!seeking) position = original.currentPosition
+            duration = original.duration.coerceAtLeast(0)
+            if (++tick % 5 == 0 && original.isPlaying && abs(original.currentPosition - compressed.currentPosition) > 250) {
+                compressed.seekTo(original.currentPosition)
+            }
+            delay(100)
+        }
+    }
+
+    fun setPlaying(p: Boolean) {
+        playing = p
+        if (!p) {
+            original.pause(); compressed.pause()
+            compressed.seekTo(original.currentPosition)
+        } else {
+            compressed.seekTo(original.currentPosition)
+            original.play(); compressed.play()
+        }
+    }
+
+    // Leaving the app must not leave the video playing.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (playing) setPlaying(false) }
+
+    zoom.contentAspect = aspect
+    Column(Modifier.fillMaxSize()) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (sideBySide) {
+                SideBySide(
+                    zoom, aspect,
+                    first = { VideoSurface(original, aspect, zoom, clipLeft = null) },
+                    second = { VideoSurface(compressed, aspect, zoom, clipLeft = null) },
+                )
+            } else {
+                SliderCompare(zoom) { divider ->
+                    VideoSurface(original, aspect, zoom, clipLeft = null)
+                    VideoSurface(compressed, aspect, zoom, clipLeft = divider)
+                }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().background(Color.Black).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = { setPlaying(!playing) }) {
+                Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pause" else "Play")
+            }
+            Slider(
+                value = if (duration > 0) position.toFloat() / duration else 0f,
+                onValueChange = { f ->
+                    seeking = true
+                    position = (f * duration).toLong()
+                    original.seekTo(position)
+                    compressed.seekTo(position)
+                },
+                onValueChangeFinished = { seeking = false },
+                modifier = Modifier.weight(1f),
+            )
+            Text(clock(position), style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 6.dp))
+            TextButton(onClick = {
+                speed = when (speed) { 1f -> 0.5f; 0.5f -> 0.25f; else -> 1f }
+                val params = PlaybackParameters(speed)
+                original.playbackParameters = params
+                compressed.playbackParameters = params
+            }) { Text(if (speed == 1f) "1×" else "${speed}×") }
+        }
+        Spacer(Modifier.height(2.dp))
+    }
+}
+
+private class SurfaceParams(val aspect: Float, val scale: Float, val offset: Offset, val clipLeft: Float?)
+
+/**
+ * A TextureView zoomed via its own transform matrix (so it matches the image zoom exactly), and clipped to the
+ * right of [clipLeft] (fraction of width) for slider mode.
+ */
+@Composable
+private fun VideoSurface(player: ExoPlayer, aspect: Float, zoom: ZoomState, clipLeft: Float?) {
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { ctx ->
+            TextureView(ctx).also { tv ->
+                player.setVideoTextureView(tv)
+                tv.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> applySurface(v as TextureView) }
+            }
+        },
+        update = { tv ->
+            tv.tag = SurfaceParams(aspect, zoom.scale, zoom.offset, clipLeft)
+            applySurface(tv)
+        },
+        onRelease = { tv -> player.clearVideoTextureView(tv) },
+    )
+}
+
+private fun applySurface(tv: TextureView) {
+    val p = tv.tag as? SurfaceParams ?: return
+    val vw = tv.width.toFloat()
+    val vh = tv.height.toFloat()
+    if (vw <= 0f || vh <= 0f) return
+    // TextureView stretches the video to fill the view; first shrink it back to an aspect-correct fit.
+    var fw = vw
+    var fh = vw / p.aspect
+    if (fh > vh) {
+        fh = vh
+        fw = vh * p.aspect
+    }
+    val m = Matrix()
+    m.setScale(fw / vw, fh / vh, vw / 2, vh / 2)
+    m.postScale(p.scale, p.scale, vw / 2, vh / 2)
+    m.postTranslate(p.offset.x, p.offset.y)
+    tv.setTransform(m)
+    tv.clipBounds = p.clipLeft?.let { Rect((vw * it).roundToInt(), 0, vw.toInt(), vh.toInt()) }
+    tv.invalidate()
+}
+
+/** The untouched original: our cached copy once the gallery file has been replaced. */
+private fun MediaEntry.originalSource(): Uri = originalCopy?.let { Uri.fromFile(File(it)) } ?: uri

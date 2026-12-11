@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.Compressor" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF050607</item>
+        <item name="android:statusBarColor">#FF050607</item>
+        <item name="android:navigationBarColor">#FF050607</item>
+    </style>
+</resources>

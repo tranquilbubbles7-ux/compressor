@@ -1,0 +1,44 @@
+# Compressor
+
+Android app that batch-compresses photos (JPG, PNG, WebP, HEIC) and videos (MP4 and other common formats),
+shows before/after comparisons with zoom, and tracks how much space you've saved.
+
+## Install on your phone
+
+Open this link on your phone (bookmark it). It always downloads the newest version:
+
+**https://github.com/tranquilbubbles7-ux/compressor/releases/latest/download/Compressor.apk**
+
+Open the downloaded file and tap Install (the first time, Android asks you to allow installs from your browser).
+The app checks for new releases when it starts and shows a **Download** button when one is out;
+installing it updates the app in place and keeps your saved total and settings.
+
+## Using it
+
+- **Images / Videos / Files** pick many items at once. You can also *Share* photos/videos to Compressor from your gallery.
+- **Compress** runs the batch. The **Saving** setting decides what happens next: choose per file
+  (default), replace the original in place, or keep it and save a copy to `Pictures/Compressor` / `Movies/Compressor`.
+- Replacing backs up the original first. If the app is stopped partway, it offers to restore the original at the next launch.
+- Tap a finished item to **compare**: Slider (drag the line) or Side by side. Pinch to zoom, drag to pan,
+  double-tap to zoom in/out. Zoom stays synced between the two sides. Videos play in sync, with 0.5×/0.25× speed.
+- Each item shows MB saved and % reduced; the top card shows the all-time total (persisted, resettable).
+- **Find duplicates** lists exact copies and, in the **Similar** tab, the same photo or video saved in other sizes or
+  qualities. Nothing is selected for you, *See in folder* shows what is around a file, and deleted files go to the trash.
+- If a compressed file ends up *larger* than the original it is not saved and not counted.
+
+## Releasing an update
+
+```
+.\release.ps1 -Notes "What changed"
+```
+Bumps the version, builds a signed APK, pushes, and publishes a GitHub release with `Compressor.apk` attached.
+
+**Back up `keystore/`** (git-ignored). Android only installs updates signed with the same key; if it is lost,
+the app must be uninstalled and reinstalled to switch to a new key.
+
+## Build
+
+```
+gradlew.bat assembleRelease
+```
+Output: `app/build/outputs/apk/release/app-release.apk`. The SDK lives in `tools/android-sdk` (see `local.properties`).

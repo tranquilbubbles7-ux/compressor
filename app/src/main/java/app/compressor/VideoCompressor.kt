@@ -1,0 +1,249 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
+package app.compressor
+
+import android.content.Context
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.MatrixTransformation
+import androidx.media3.effect.Presentation
+import androidx.media3.container.Mp4LocationData
+import androidx.media3.container.Mp4TimestampData
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.EncoderUtil
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.InAppMuxer
+import androidx.media3.muxer.Muxer
+import androidx.media3.transformer.ProgressHolder
+import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+object VideoCompressor {
+
+    data class Info(
+        val width: Int,
+        val height: Int,
+        val bitrate: Int,
+        val frameRate: Float,
+        /** Recording time from the file's own header, if it has one. */
+        val dateMs: Long? = null,
+        val location: Pair<Float, Float>? = null,
+    )
+
+    /** Width/height as displayed (rotation applied), overall bitrate, and frame rate. */
+    fun probe(context: Context, uri: Uri): Info {
+        val mmr = MediaMetadataRetriever()
+        try {
+            mmr.setDataSource(context, uri)
+            val w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rot = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val br = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
+            val swap = rot == 90 || rot == 270
+            return Info(
+                if (swap) h else w, if (swap) w else h, br, frameRate(context, uri),
+                dateMs = parseDate(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)),
+                location = parseLocation(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_LOCATION)),
+            )
+        } finally {
+            mmr.release()
+        }
+    }
+
+    /** "20261209T212636.000Z" -> epoch ms. Files without a recording time report 1904/1970 dates. */
+    private fun parseDate(s: String?): Long? {
+        if (s.isNullOrBlank()) return null
+        for (pattern in listOf("yyyyMMdd'T'HHmmss.SSS'Z'", "yyyyMMdd'T'HHmmss'Z'", "yyyyMMdd'T'HHmmss")) {
+            try {
+                val f = java.text.SimpleDateFormat(pattern, java.util.Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }
+                val ms = f.parse(s)?.time ?: continue
+                return ms.takeIf { it > 86_400_000L * 365 * 2 } // ignore "zero" dates
+            } catch (_: Exception) {
+            }
+        }
+        return null
+    }
+
+    /** ISO-6709 "+37.4220-122.0841/" -> (lat, lon). */
+    private fun parseLocation(s: String?): Pair<Float, Float>? {
+        val m = Regex("""([+-]\d+(?:\.\d+)?)([+-]\d+(?:\.\d+)?)""").find(s ?: return null) ?: return null
+        return m.groupValues[1].toFloat() to m.groupValues[2].toFloat()
+    }
+
+    private fun frameRate(context: Context, uri: Uri): Float {
+        val ex = MediaExtractor()
+        return try {
+            ex.setDataSource(context, uri, null)
+            (0 until ex.trackCount).map { ex.getTrackFormat(it) }
+                .firstOrNull { it.getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true }
+                ?.takeIf { it.containsKey(MediaFormat.KEY_FRAME_RATE) }
+                ?.let { f ->
+                    try { f.getInteger(MediaFormat.KEY_FRAME_RATE).toFloat() } catch (_: ClassCastException) { f.getFloat(MediaFormat.KEY_FRAME_RATE) }
+                }
+                ?.takeIf { it in 1f..240f } ?: 30f
+        } catch (_: Exception) {
+            30f
+        } finally {
+            ex.release()
+        }
+    }
+
+    suspend fun compress(
+        context: Context,
+        entry: MediaEntry,
+        settings: VideoSettings,
+        outDir: File,
+        source: Uri,
+        /** Used as the recording time when the file itself has none (e.g. the gallery's date taken). */
+        fallbackDateMs: Long?,
+        /** False for a separate copy: it gets today's date, like any new video. */
+        keepDates: Boolean = true,
+        onProgress: (Float) -> Unit,
+    ): CompressResult {
+        val info = withContext(Dispatchers.IO) { probe(context, source) }
+        require(info.width > 0 && info.height > 0) { "No video track found" }
+
+        // Target size: scale the short side down to the chosen resolution, never up.
+        val shortSide = min(info.width, info.height)
+        val target = settings.resolution.shortSide
+        val (outW, outH) = if (target in 1 until shortSide) {
+            val s = target.toDouble() / shortSide
+            even(info.width * s) to even(info.height * s)
+        } else {
+            even(info.width.toDouble()) to even(info.height.toDouble())
+        }
+
+        // Bitrate from bits-per-pixel, but always below the source's own video bitrate.
+        var bitrate = (outW.toDouble() * outH * info.frameRate * settings.quality.bitsPerPixel).roundToInt()
+        if (info.bitrate > 0) {
+            val sourceVideoBitrate = (info.bitrate - 128_000).coerceAtLeast(info.bitrate / 2)
+            bitrate = min(bitrate, (sourceVideoBitrate * 0.85).roundToInt())
+        }
+        bitrate = bitrate.coerceAtLeast(250_000)
+
+        // Use H.265 only if an encoder handles this exact size; otherwise the encoder fallback would silently
+        // shrink the video (e.g. software HEVC encoders limited to 512px). H.264 is the safe alternative.
+        val hevcOk = EncoderUtil.getSupportedEncoders(MimeTypes.VIDEO_H265).any {
+            EncoderUtil.isSizeSupported(it, MimeTypes.VIDEO_H265, outW, outH) ||
+                EncoderUtil.isSizeSupported(it, MimeTypes.VIDEO_H265, outH, outW)
+        }
+        val mime = if (settings.codec == VideoCodec.HEVC && hevcOk) {
+            MimeTypes.VIDEO_H265
+        } else {
+            MimeTypes.VIDEO_H264
+        }
+
+        val videoEffects = buildList {
+            // Media3 skips re-encoding when it sees no real edit. This identity transform forces a re-encode so
+            // the lower bitrate is actually applied even when the resolution stays the same.
+            add(MatrixTransformation { android.graphics.Matrix() })
+            if (outW != info.width || outH != info.height) {
+                add(Presentation.createForWidthAndHeight(outW, outH, Presentation.LAYOUT_SCALE_TO_FIT))
+            }
+        }
+        val edited = EditedMediaItem.Builder(MediaItem.fromUri(source))
+            .setEffects(Effects(emptyList(), videoEffects))
+            .build()
+
+        val encoderFactory = DefaultEncoderFactory.Builder(context)
+            .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bitrate).build())
+            .setEnableFallback(true)
+            .build()
+
+        val outFile = File(outDir, "${entry.id}_compressed.mp4")
+        outFile.delete()
+
+        // Keep the recording time (galleries sort videos by it) and location in the new file's header.
+        val dateMs = if (keepDates) info.dateMs ?: fallbackDateMs else System.currentTimeMillis()
+        val metadata = InAppMuxer.MetadataProvider { entries ->
+            entries.removeAll { it is Mp4TimestampData || it is Mp4LocationData }
+            dateMs?.let {
+                val t = Mp4TimestampData.unixTimeToMp4TimeSeconds(it)
+                entries.add(Mp4TimestampData(t, t))
+            }
+            info.location?.let { (lat, lon) -> entries.add(Mp4LocationData(lat, lon)) }
+        }
+        try {
+            export(context, edited, outFile, mime, encoderFactory, InAppMuxer.Factory.Builder().setMetadataProvider(metadata).build(), onProgress)
+        } catch (e: ExportException) {
+            // Media3's own muxer cannot handle every input; Android's muxer always can, just without the dates.
+            export(context, edited, outFile, mime, encoderFactory, null, onProgress)
+        }
+
+        val outInfo = withContext(Dispatchers.IO) { runCatching { probe(context, Uri.fromFile(outFile)) }.getOrNull() }
+        return CompressResult(outFile, MimeTypes.VIDEO_MP4, outInfo?.width ?: outW, outInfo?.height ?: outH, info.width, info.height)
+    }
+
+    private suspend fun export(
+        context: Context,
+        edited: EditedMediaItem,
+        outFile: File,
+        mime: String,
+        encoderFactory: DefaultEncoderFactory,
+        muxerFactory: Muxer.Factory?,
+        onProgress: (Float) -> Unit,
+    ) {
+        outFile.delete()
+        // Transformer must be created and driven from a thread with a Looper: use the main thread.
+        withContext(Dispatchers.Main) {
+            val done = CompletableDeferred<Unit>()
+            val transformer = Transformer.Builder(context)
+                .setVideoMimeType(mime)
+                .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                .setEncoderFactory(encoderFactory)
+                .apply { muxerFactory?.let { setMuxerFactory(it) } }
+                .addListener(object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        done.complete(Unit)
+                    }
+
+                    override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                        done.completeExceptionally(exportException)
+                    }
+                })
+                .build()
+
+            transformer.start(edited, outFile.absolutePath)
+
+            val holder = ProgressHolder()
+            val poller = launch {
+                while (isActive) {
+                    if (transformer.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) {
+                        onProgress(holder.progress / 100f)
+                    }
+                    delay(250)
+                }
+            }
+            try {
+                done.await()
+            } catch (e: CancellationException) {
+                transformer.cancel()
+                outFile.delete()
+                throw e
+            } finally {
+                poller.cancel()
+            }
+        }
+    }
+
+    private fun even(v: Double): Int = (v.roundToInt() / 2 * 2).coerceAtLeast(2)
+}

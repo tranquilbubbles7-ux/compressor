@@ -1,0 +1,98 @@
+package app.compressor
+
+import android.net.Uri
+import java.io.File
+import java.util.Locale
+
+enum class MediaKind { IMAGE, VIDEO, GIF }
+
+enum class ItemStatus { PENDING, RUNNING, DONE, NO_GAIN, FAILED }
+
+data class MediaEntry(
+    val id: Long,
+    val uri: Uri,
+    val name: String,
+    val mime: String,
+    val kind: MediaKind,
+    val originalSize: Long,
+    val status: ItemStatus = ItemStatus.PENDING,
+    val progress: Float = 0f,
+    /** Compressed file in the app cache, used for the before/after comparison. */
+    val outputFile: String? = null,
+    /** Copy saved to the gallery (Pictures/Compressor or Movies/Compressor). */
+    val savedUri: Uri? = null,
+    val compressedSize: Long = 0,
+    /** Bytes this item added to the all-time total (so a re-compress can undo it). */
+    val countedSavings: Long = 0,
+    val originalWidth: Int = 0,
+    val originalHeight: Int = 0,
+    val outputWidth: Int = 0,
+    val outputHeight: Int = 0,
+    val error: String? = null,
+    /** True when the compressed file was written over the original. */
+    val replaced: Boolean = false,
+    /** Copy of the original's bytes (cache) kept after replacing it, for comparing and re-compressing. */
+    val originalCopy: String? = null,
+    /** "Decide after" mode: compressed and waiting for Replace or Delete. */
+    val awaitingChoice: Boolean = false,
+) {
+    /** A compressed version exists that the user can still throw away (not when it already replaced the original). */
+    val canDelete: Boolean get() = awaitingChoice || (savedUri != null && !replaced)
+
+    val savedBytes: Long get() = originalSize - compressedSize
+    val savedPercent: Double
+        get() = if (originalSize > 0) savedBytes * 100.0 / originalSize else 0.0
+    val hasResult: Boolean get() = outputFile != null && (status == ItemStatus.DONE || status == ItemStatus.NO_GAIN)
+}
+
+enum class SaveMode(val label: String, val chip: String) {
+    /** Compress first, then choose per file (or for all) whether to replace the original or throw the result away. */
+    ASK("Decide after", "Decide after"),
+    REPLACE("Replace original", "Replace"),
+    COPY("Keep original", "Keep original"),
+}
+
+enum class ImageFormat(val label: String) {
+    AUTO("Auto"), SAME("Same"), JPEG("JPEG"), WEBP("WebP")
+}
+
+data class ImageSettings(
+    val quality: Int = 75,
+    /** Longest side in pixels, 0 = keep original resolution. */
+    val maxDimension: Int = 0,
+    val format: ImageFormat = ImageFormat.AUTO,
+)
+
+enum class VideoResolution(val label: String, val shortSide: Int) {
+    ORIGINAL("Original", 0), P1080("1080p", 1080), P720("720p", 720), P480("480p", 480)
+}
+
+/** Bits per pixel per frame used to derive the target bitrate. */
+enum class VideoQuality(val label: String, val bitsPerPixel: Double) {
+    HIGH("High", 0.10), MEDIUM("Medium", 0.07), LOW("Low", 0.045)
+}
+
+enum class VideoCodec(val label: String) { H264("H.264"), HEVC("H.265") }
+
+/** A compressed file in the app cache, with its size in pixels and the original's (as displayed). */
+data class CompressResult(val file: File, val mime: String, val width: Int, val height: Int, val originalWidth: Int, val originalHeight: Int)
+
+/** GIF re-encoding: [maxWidth] 0 = keep size; [colors] up to 256; [maxFps] 0 = keep every frame. */
+data class GifSettings(
+    val maxWidth: Int = 0,
+    val colors: Int = 128,
+    val maxFps: Int = 15,
+)
+
+data class VideoSettings(
+    val resolution: VideoResolution = VideoResolution.P1080,
+    val quality: VideoQuality = VideoQuality.MEDIUM,
+    val codec: VideoCodec = VideoCodec.HEVC,
+)
+
+/** "12.34 MB", or "1.23 GB" from 1000 MB up (including sizes that would round to 1000.00 MB). */
+fun formatSize(bytes: Long): String =
+    if (bytes >= 999_995_000) String.format(Locale.US, "%.2f GB", bytes / 1_000_000_000.0)
+    else String.format(Locale.US, "%.2f MB", bytes / 1_000_000.0)
+
+fun formatPercent(p: Double): String = String.format(Locale.US, "%.1f%%", p)
