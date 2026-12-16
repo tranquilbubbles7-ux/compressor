@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Only used to check GitHub for a newer release. -->
     <uses-permission android:name="android.permission.INTERNET" />
@@ -68,6 +69,11 @@
         </activity>
         <receiver android:name=".InstallResultReceiver" android:exported="false" />
         <receiver android:name=".CancelScanReceiver" android:exported="false" />
+        <!-- The text reading library (ML Kit) reports usage statistics to Google. Without the list of places to send
+             them, nothing is sent. -->
+        <service
+            android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
+            tools:node="remove" />
         <service android:name=".ScanService" android:exported="false" android:foregroundServiceType="dataSync" />
     </application>
 </manifest>

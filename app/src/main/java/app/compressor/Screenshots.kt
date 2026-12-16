@@ -70,11 +70,13 @@ object RepeatedScreenshots {
                         async {
                             slots.withPermit {
                                 coroutineContext.ensureActive()
-                                val match = readBottom(context, item)?.let { bitmap ->
-                                    try {
-                                        runCatching { saysChargingStopped(Tasks.await(recognizer.process(InputImage.fromBitmap(bitmap, 0))).text) }.getOrNull()
+                                val match = when (val bottom = readBottom(context, item)) {
+                                    null -> null
+                                    Bottom.Sideways -> false
+                                    is Bottom.Read -> try {
+                                        runCatching { saysChargingStopped(Tasks.await(recognizer.process(InputImage.fromBitmap(bottom.bitmap, 0))).text) }.getOrNull()
                                     } finally {
-                                        bitmap.recycle()
+                                        bottom.bitmap.recycle()
                                     }
                                 }
                                 // Files that couldn't be read are tried again next time.
@@ -96,21 +98,26 @@ object RepeatedScreenshots {
         }
     }
 
-    /** The lower part of the screenshot, or null if it can't be read or isn't of a phone held upright. */
-    private fun readBottom(context: Context, item: LibraryItem): Bitmap? = try {
+    private sealed interface Bottom {
+        class Read(val bitmap: Bitmap) : Bottom
+        /** Of a game or video: not the lock screen. Remembered, so it isn't opened again. */
+        data object Sideways : Bottom
+    }
+
+    /** The lower part of the screenshot, or null if it can't be read (it is tried again next time). */
+    private fun readBottom(context: Context, item: LibraryItem): Bottom? = try {
         context.contentResolver.openInputStream(item.uri)?.use { input ->
             @Suppress("DEPRECATION")
             val decoder = BitmapRegionDecoder.newInstance(input, false) ?: return null
             try {
                 val w = decoder.width
                 val h = decoder.height
-                // Landscape screenshots are of games and videos, not the lock screen.
-                if (h <= w) return null
+                if (h <= w) return Bottom.Sideways
                 val opts = BitmapFactory.Options().apply {
                     inSampleSize = 1
                     while (w / (inSampleSize * 2) >= MAX_WIDTH) inSampleSize *= 2
                 }
-                decoder.decodeRegion(Rect(0, (h * FROM).toInt(), w, (h * TO).toInt()), opts)
+                decoder.decodeRegion(Rect(0, (h * FROM).toInt(), w, (h * TO).toInt()), opts)?.let(Bottom::Read)
             } finally {
                 decoder.recycle()
             }
