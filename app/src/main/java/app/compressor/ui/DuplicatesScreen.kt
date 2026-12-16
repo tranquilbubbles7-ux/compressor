@@ -435,6 +435,13 @@ private fun TabPage(
                 Spacer(Modifier.height(16.dp))
                 Button(onClick = askAccess) { Text("Allow access") }
             }
+            // Stopped from its notification.
+            groups == null && vm.searchingFor == null && dismissible -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("Scan canceled")
+                    TextButton(onClick = { vm.resume() }) { Text("Start scan") }
+                }
+            }
             groups == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     val other = vm.searchingFor.takeIf { it != null && it != DuplicatesTab.EXACT && it != tab }
@@ -452,7 +459,6 @@ private fun TabPage(
             groups.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(if (similar) "No similar files found" else if (screenshots) "No repeated screenshots found" else "No duplicates found")
-                    if (screenshots) Box(Modifier.padding(horizontal = 32.dp, vertical = 4.dp)) { Small(REPEATED_HINT, maxLines = 4) }
                     if (vm.ignored.isNotEmpty()) Small("${vm.ignored.size} ${if (vm.ignored.size == 1) "folder" else "folders"} ignored")
                     if (dismissible && vm.dismissedCount > 0) DismissedRow(vm)
                 }
@@ -467,7 +473,6 @@ private fun TabPage(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    if (screenshots) item(key = "hint") { Box(Modifier.padding(horizontal = 4.dp)) { Small(REPEATED_HINT, maxLines = 4) } }
                     // Not animated: every jump with the scroll bar would fade the cards in again.
                     items(groups, key = { it.id }) { g ->
                         if (g.repeated) RepeatedCard(
@@ -484,10 +489,10 @@ private fun TabPage(
                     if (dismissible && vm.dismissedCount > 0) item(key = "dismissed") { DismissedRow(vm, Modifier.fillMaxWidth()) }
                 }
                 // A group's title, its "Original" label and the gap below it are a bit over half as high as one copy.
-                // A card of repeated screenshots is about as high as three copies; the hint above them about half of one.
+                // A card of repeated screenshots is about as high as three copies.
                 val dismissed = dismissible && vm.dismissedCount > 0
-                val heights = remember(groups, dismissed, screenshots) {
-                    (if (screenshots) listOf(0.5f) else emptyList()) + groups.map { if (it.repeated) 3f else it.copies.size + 0.6f } +
+                val heights = remember(groups, dismissed) {
+                    groups.map { if (it.repeated) 3f else it.copies.size + 0.6f } +
                         if (dismissed) listOf(0.5f) else emptyList()
                 }
                 ListScrollbar(
@@ -594,8 +599,6 @@ private fun GroupCard(
         }
     }
 }
-
-private const val REPEATED_HINT = "Screenshots of the same screen, like lock screen shots your phone takes on its own."
 
 /** Thumbnails of the group's screenshots spread over when they were taken, so it is clear at a glance what they all show. */
 private const val SAMPLES = 4

@@ -16,8 +16,10 @@ Android app (Kotlin, Jetpack Compose) that compresses photos and videos and find
 
 ## Emulator
 
-- Android emulator: SDK at `C:\Users\RaamC\Android\Sdk`, AVD `ctest` (Android 15). Start it with
-  `emulator\emulator.exe -avd ctest`, use `platform-tools\adb.exe`.
+- Android emulator: SDK at `C:\Users\RaamC\Android\Sdk`, AVD `ctest` (Android 15), driven with
+  `platform-tools\adb.exe` (screenshots with `adb exec-out screencap -p`).
+- Keep it out of the way: always start it hidden with `emulator\emulator.exe -avd ctest -no-window`, and shut it
+  down when done testing (`adb emu kill`) so it doesn't need closing by hand.
 - The emulator has the release-signed app installed, so install `app-release.apk` (a debug APK fails with a signature
   mismatch).
 - In Git Bash, set `MSYS_NO_PATHCONV=1` before adb commands with device paths like `/sdcard/...`.

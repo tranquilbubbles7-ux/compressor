@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -29,6 +30,10 @@ object ScanStatus {
     class State(val tab: DuplicatesTab, val progress: Float)
 
     val state = MutableStateFlow<State?>(null)
+
+    /** Stops the search; set by the view model that runs it. */
+    @Volatile
+    var onCancel: (() -> Unit)? = null
 
     /** Whether the app is on screen; a finished search is only announced when it isn't. */
     @Volatile
@@ -98,13 +103,18 @@ class ScanService : Service() {
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setContentIntent(openDuplicates(this))
+            .addAction(
+                0, "Cancel",
+                PendingIntent.getBroadcast(this, 0, Intent(this, CancelScanReceiver::class.java), PendingIntent.FLAG_IMMUTABLE),
+            )
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .build()
     }
 
     companion object {
         const val ACTION_OPEN_DUPLICATES = "app.compressor.OPEN_DUPLICATES"
-        private const val PROGRESS_CHANNEL = "search"
+        // Not silent importance: those notifications show collapsed, which hides Cancel. Each update is silent anyway.
+        private const val PROGRESS_CHANNEL = "scan_progress"
         private const val DONE_CHANNEL = "search_done"
         private const val PROGRESS_ID = 1
         private const val DONE_ID = 2
@@ -150,8 +160,18 @@ class ScanService : Service() {
 
         private fun channels(context: Context) {
             val manager = context.getSystemService(NotificationManager::class.java)
-            manager.createNotificationChannel(NotificationChannel(PROGRESS_CHANNEL, "Searching for duplicates", NotificationManager.IMPORTANCE_LOW))
+            manager.deleteNotificationChannel("search") // the first progress channel, which was silent
+            manager.createNotificationChannel(
+                NotificationChannel(PROGRESS_CHANNEL, "Scan progress", NotificationManager.IMPORTANCE_DEFAULT).apply { setSound(null, null) }
+            )
             manager.createNotificationChannel(NotificationChannel(DONE_CHANNEL, "Search finished", NotificationManager.IMPORTANCE_DEFAULT))
         }
+    }
+}
+
+/** The Cancel button on the search's notification. */
+class CancelScanReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        ScanStatus.onCancel?.invoke()
     }
 }

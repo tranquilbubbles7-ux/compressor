@@ -20,6 +20,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -130,6 +131,11 @@ class DuplicatesViewModel(app: Application) : AndroidViewModel(app) {
     private val outdated = LATER.toMutableSet()
     /** Whether the latest scan got through the exact copies, so that only the open tab's files are left to look for. */
     private var exactDone = false
+    /** Tells whether any file was saved, changed or deleted since the latest scan. */
+    private var scanned = 0L
+    private fun signature(items: List<LibraryItem>): Long =
+        items.fold(items.size.toLong()) { h, it -> h + (it.uri.hashCode() * 31L + it.size) * 31L + it.modifiedSec }
+
     /** Which files are exactly the same, from the latest scan. */
     private var content: Map<Uri, String> = emptyMap()
 
@@ -258,10 +264,21 @@ class DuplicatesViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun scan() = search(exactToo = true)
+    /** Scans everything again, even if no file changed (after unignoring a folder, or when asked to). */
+    fun scan() = search(exactToo = true, force = true)
 
-    /** Scans again, unless a search is still under way (it may have gone on while the screen was closed). */
-    fun scanIfIdle() { if (searching == null) scan() }
+    /** Scans again if files were saved, changed or deleted since, unless a search is still under way. */
+    fun scanIfIdle() { if (searching == null) search(exactToo = true, force = false) }
+
+    /** Starts the open tab's search again after it was stopped. */
+    fun resume() = open(tab)
+
+    /** Stops the search, from its notification. What is left is looked for the next time its tab is opened. */
+    fun cancelSearch() { job?.cancel() }
+
+    init {
+        ScanStatus.onCancel = ::cancelSearch
+    }
 
     /** Whether to ask once for showing notifications, so the search can show how far it is while the app is in the background. */
     fun askNotificationsOnce(): Boolean = !prefs.getBoolean(ASKED_NOTIFICATIONS, false).also { prefs.edit().putBoolean(ASKED_NOTIFICATIONS, true).apply() }
@@ -271,21 +288,22 @@ class DuplicatesViewModel(app: Application) : AndroidViewModel(app) {
      * meanwhile. Each goes on to the end with the app in the background (the view model lives as long as the app) or
      * this screen closed; a foreground service keeps Android from stopping it.
      */
-    private fun search(exactToo: Boolean) {
+    private fun search(exactToo: Boolean, force: Boolean = false) {
         job?.cancel()
-        // Searches that open every photo take long; a search for exact copies only does if a tab like that is opened.
-        if (tab != DuplicatesTab.EXACT) ScanService.start(getApplication())
         job = viewModelScope.launch {
             val finished = ArrayList<Pair<DuplicatesTab, Int>>()
             searching = if (exactToo) DuplicatesTab.EXACT else tab
             afterExact = exactToo
-            if (exactToo) outdated += LATER
             searched = 0f
             try {
                 val ctx = getApplication<Application>()
-                if (exactToo) {
+                val loaded = if (exactToo) withContext(Dispatchers.IO) { MediaLibrary.loadAll(ctx) } else null
+                // Nothing to look for again if no file was saved, changed or deleted since the last scan.
+                if (loaded != null && (force || !exactDone || signature(loaded) != scanned)) {
                     exactDone = false
-                    library = withContext(Dispatchers.IO) { MediaLibrary.loadAll(ctx) }
+                    outdated += LATER
+                    library = loaded
+                    scanned = signature(loaded)
                     val found = DuplicateFinder.find(ctx, library.filter { it.dir !in ignored }) { searched = it }
                     content = found.flatMap { g -> g.copies.map { it.uri to g.id } }.toMap()
                     exact = found
@@ -295,6 +313,8 @@ class DuplicatesViewModel(app: Application) : AndroidViewModel(app) {
                 // The open tab, then whichever is open once that is done, until the open one is up to date.
                 while (true) {
                     val next = tab.takeIf { it in outdated } ?: break
+                    // Searches that open every photo take long, so they go on with the app in the background.
+                    ScanService.start(ctx)
                     searching = next
                     searched = 0f
                     val items = library.filter { it.dir !in ignored }
@@ -315,7 +335,7 @@ class DuplicatesViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 if (coroutineContext[Job] == job) {
                     searching = null // which also ends the service
-                    ScanService.notifyDone(getApplication(), finished)
+                    if (coroutineContext.isActive) ScanService.notifyDone(getApplication(), finished) // not when stopped
                 }
             }
         }
@@ -378,6 +398,7 @@ class DuplicatesViewModel(app: Application) : AndroidViewModel(app) {
     fun onTrashed(uris: List<Uri>) {
         val gone = uris.toSet()
         library = library.filter { it.uri !in gone }
+        scanned = signature(library) // what is left needs no new scan
         refresh(sort = false) // the list stays where it is
         lastTrashed = uris
     }
