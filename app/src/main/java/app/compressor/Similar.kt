@@ -16,9 +16,12 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.Deflater
+import java.util.zip.Inflater
 import kotlin.coroutines.coroutineContext
 import kotlin.math.abs
 import kotlin.math.ln
@@ -518,15 +521,53 @@ private class FingerprintStore(context: Context) :
         writableDatabase.insertWithOnConflict("prints", null, row, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    fun loadFine(item: LibraryItem): ShortArray? =
-        readableDatabase.rawQuery("SELECT fine FROM prints WHERE id = ?", arrayOf(key(item).id.toString())).use { c ->
-            if (!c.moveToFirst() || c.isNull(0)) null
-            else ByteBuffer.wrap(c.getBlob(0)).let { b -> ShortArray(b.capacity() / 2) { b.getShort() } }
-        }
+    fun loadFine(item: LibraryItem): ShortArray? {
+        val blob = readableDatabase.rawQuery("SELECT fine FROM prints WHERE id = ?", arrayOf(key(item).id.toString())).use { c ->
+            if (!c.moveToFirst() || c.isNull(0)) null else c.getBlob(0)
+        } ?: return null
+        // Saved uncompressed by earlier versions: those start with a small brightness value, never the zip header.
+        val compressed = blob[0] == ZIP_HEADER
+        val bytes = if (compressed) inflate(blob) else blob
+        val fine = ByteBuffer.wrap(bytes).let { b -> ShortArray(b.capacity() / 2) { b.getShort() } }
+        if (!compressed) runCatching { saveFine(item, fine) }
+        return fine
+    }
 
+    /** Zipped: the same values come back, in about half the space or less (smooth pictures shrink most). */
     fun saveFine(item: LibraryItem, fine: ShortArray) {
         val bytes = ByteBuffer.allocate(fine.size * 2).apply { for (v in fine) putShort(v) }.array()
-        writableDatabase.update("prints", ContentValues().apply { put("fine", bytes) }, "id = ?", arrayOf(key(item).id.toString()))
+        writableDatabase.update("prints", ContentValues().apply { put("fine", deflate(bytes)) }, "id = ?", arrayOf(key(item).id.toString()))
+    }
+
+    private fun deflate(bytes: ByteArray): ByteArray {
+        val deflater = Deflater(Deflater.DEFAULT_COMPRESSION)
+        try {
+            deflater.setInput(bytes)
+            deflater.finish()
+            val out = ByteArrayOutputStream(bytes.size / 2)
+            val buf = ByteArray(8192)
+            while (!deflater.finished()) out.write(buf, 0, deflater.deflate(buf))
+            return out.toByteArray()
+        } finally {
+            deflater.end()
+        }
+    }
+
+    private fun inflate(bytes: ByteArray): ByteArray {
+        val inflater = Inflater()
+        try {
+            inflater.setInput(bytes)
+            val out = ByteArrayOutputStream(bytes.size * 3)
+            val buf = ByteArray(8192)
+            while (!inflater.finished()) {
+                val n = inflater.inflate(buf)
+                if (n == 0 && (inflater.needsInput() || inflater.needsDictionary())) error("Damaged fingerprint")
+                out.write(buf, 0, n)
+            }
+            return out.toByteArray()
+        } finally {
+            inflater.end()
+        }
     }
 
     /** Forgets files that were deleted or changed. */
@@ -536,12 +577,23 @@ private class FingerprintStore(context: Context) :
             buildList { while (c.moveToNext()) Key(c.getLong(0), c.getLong(1), c.getLong(2)).let { if (it !in keys) add(it.id) } }
         }
         for (id in gone) writableDatabase.delete("prints", "id = ?", arrayOf(id.toString()))
+        shrink()
+    }
+
+    /** The file doesn't get smaller when rows are deleted or made smaller, until it is rebuilt; worth it once a lot is unused. */
+    private fun shrink() {
+        fun number(pragma: String) = readableDatabase.rawQuery("PRAGMA $pragma", null).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
+        val free = number("freelist_count")
+        if (free * 4 > number("page_count") && free * number("page_size") > 16_000_000) writableDatabase.execSQL("VACUUM")
     }
 
     /** Photos and videos are numbered together, so the number alone tells which file it is; the rest whether it has changed. */
     data class Key(val id: Long, val size: Long, val modifiedSec: Long)
 
     companion object {
+        /** The first byte of zipped data (zlib, default settings). */
+        private const val ZIP_HEADER = 0x78.toByte()
+
         fun key(item: LibraryItem) = Key(ContentUris.parseId(item.uri), item.size, item.modifiedSec)
     }
 }
