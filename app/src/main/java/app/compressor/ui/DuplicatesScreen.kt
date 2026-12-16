@@ -128,6 +128,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.ImageLoader
 import coil.compose.AsyncImage
+import app.compressor.AppTrash
 import app.compressor.DuplicateGroup
 import app.compressor.DuplicatesTab
 import app.compressor.DuplicatesViewModel
@@ -202,7 +203,7 @@ fun DuplicatesScreen(vm: DuplicatesViewModel, imageLoader: ImageLoader, onBack: 
         val pi = MediaStore.createTrashRequest(context.contentResolver, uris, trashed)
         request.launch(IntentSenderRequest.Builder(pi.intentSender).build())
     }
-    val trash = { uris: List<Uri> -> setTrashed(uris, true) { vm.onTrashed(uris) } }
+    val trash = { uris: List<Uri> -> setTrashed(uris, true) { AppTrash.add(context, uris); vm.onTrashed(uris) } }
     val startDelete: () -> Unit = {
         scope.launch {
             val uris = vm.checkedForDeletion()
@@ -226,7 +227,7 @@ fun DuplicatesScreen(vm: DuplicatesViewModel, imageLoader: ImageLoader, onBack: 
         snackbar.currentSnackbarData?.dismiss()
         val r = snackbar.showSnackbar("Moved ${files(uris.size)} to the trash", actionLabel = "Undo", duration = SnackbarDuration.Short)
         vm.lastTrashed = emptyList()
-        if (r == SnackbarResult.ActionPerformed) setTrashed(uris, false) { vm.scan() }
+        if (r == SnackbarResult.ActionPerformed) setTrashed(uris, false) { AppTrash.remove(context, uris); vm.scan() }
     }
 
     LaunchedEffect(vm.lastDismissed) {

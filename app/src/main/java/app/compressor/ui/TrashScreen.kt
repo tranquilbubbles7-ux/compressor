@@ -70,6 +70,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import app.compressor.AppTrash
 import app.compressor.Originals
 import app.compressor.TrashViewModel
 import app.compressor.formatSize
@@ -78,7 +79,7 @@ import kotlinx.coroutines.delay
 
 private const val TRASH_COLUMNS = 4
 
-/** Android's trash for photos and videos. Ticked files can be restored, or deleted for good. */
+/** The photos and videos this app moved to Android's trash. Ticked files can be restored, or deleted for good. */
 @RequiresApi(Build.VERSION_CODES.R)
 @Composable
 fun TrashScreen(vm: TrashViewModel, imageLoader: ImageLoader, onBack: () -> Unit) {
@@ -99,11 +100,11 @@ fun TrashScreen(vm: TrashViewModel, imageLoader: ImageLoader, onBack: () -> Unit
         after = null
     }
     fun restore(uris: List<Uri>) {
-        after = { vm.onDone(uris, restored = true) }
+        after = { AppTrash.remove(context, uris); vm.onDone(uris, restored = true) }
         request.launch(IntentSenderRequest.Builder(MediaStore.createTrashRequest(context.contentResolver, uris, false).intentSender).build())
     }
     fun deleteForGood(uris: List<Uri>) {
-        after = { vm.onDone(uris, restored = false) }
+        after = { AppTrash.remove(context, uris); vm.onDone(uris, restored = false) }
         request.launch(IntentSenderRequest.Builder(MediaStore.createDeleteRequest(context.contentResolver, uris).intentSender).build())
     }
     var confirm by remember { mutableStateOf<List<Uri>?>(null) }
