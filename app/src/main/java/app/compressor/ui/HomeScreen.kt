@@ -360,6 +360,15 @@ fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Lo
     }
 }
 
+/** A setting's name and its values, in the collapsed settings card. */
+@Composable
+private fun SummaryRow(label: String, value: String) {
+    Row {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(60.dp))
+        Text(value, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsCard(
@@ -378,14 +387,32 @@ private fun SettingsCard(
                 Text("Settings", style = MaterialTheme.typography.titleSmall)
                 val i = vm.imageSettings
                 val v = vm.videoSettings
-                Text(
-                    "${vm.saveMode.label} · Images: q${i.quality}, ${if (i.maxDimension == 0) "full size" else "max ${i.maxDimension}px"}, ${i.format.label} · " +
-                        "Videos: ${v.resolution.label}, ${v.quality.label}, ${v.codec.label} · " +
-                        "GIFs: ${vm.gifSettings.colors} colors" +
-                        (if (vm.gifSettings.maxFps > 0) ", ${vm.gifSettings.maxFps} fps" else "") +
-                        (if (vm.gifSettings.maxWidth > 0) ", ${vm.gifSettings.maxWidth} px" else ""),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                val g = vm.gifSettings
+                // One line per kind of file, so each reads on its own.
+                Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    SummaryRow("Saving", vm.saveMode.label)
+                    SummaryRow(
+                        "Images",
+                        "Quality ${i.quality}, ${if (i.maxDimension == 0) "full size" else "max ${i.maxDimension} px"}, " +
+                            when (i.format) {
+                                ImageFormat.AUTO -> "auto format"
+                                ImageFormat.SAME -> "same format"
+                                else -> i.format.label
+                            },
+                    )
+                    SummaryRow(
+                        "Videos",
+                        "${if (v.resolution == VideoResolution.ORIGINAL) "original size" else v.resolution.label}, ${v.quality.label.lowercase()}, ${v.codec.label}",
+                    )
+                    SummaryRow(
+                        "GIFs",
+                        listOfNotNull(
+                            "${g.colors} colors",
+                            g.maxFps.takeIf { it > 0 }?.let { "$it fps" },
+                            g.maxWidth.takeIf { it > 0 }?.let { "max $it px" },
+                        ).joinToString(", "),
+                    )
+                }
             }
             Icon(if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null)
         }
