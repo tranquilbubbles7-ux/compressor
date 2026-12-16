@@ -291,7 +291,7 @@ fun DuplicatesScreen(vm: DuplicatesViewModel, imageLoader: ImageLoader, onBack: 
                             Column(Modifier.weight(1f)) {
                                 Text("Duplicates", style = MaterialTheme.typography.titleMedium)
                                 if (!groups.isNullOrEmpty()) Small(
-                                    if (vm.tab == DuplicatesTab.SCREENSHOTS) "${groups.sumOf { it.copies.size }} repeated screenshots · ${formatSize(groups.sumOf { it.extraBytes })}"
+                                    if (vm.tab == DuplicatesTab.SCREENSHOTS) "${groups.sumOf { it.copies.size }} lock screen screenshots · ${formatSize(groups.sumOf { it.extraBytes })}"
                                     else "${groups.size} ${if (similar) "similar " else ""}${if (groups.size == 1) "item" else "items"} · ${formatSize(groups.sumOf { it.extraBytes })}"
                                 )
                             }
@@ -456,9 +456,9 @@ private fun TabPage(
                     val other = vm.searchingFor.takeIf { it != null && it != DuplicatesTab.EXACT && it != tab }
                     Small(
                         when {
-                            other != null -> "Scan starts after ${if (other == DuplicatesTab.SIMILAR) "similar" else "screenshot"} scan is finished"
+                            other != null -> "Scan starts after ${if (other == DuplicatesTab.SIMILAR) "similar" else "lock screen"} scan is finished"
                             similar -> "Comparing photos and videos…"
-                            screenshots -> "Comparing screenshots…"
+                            screenshots -> "Reading screenshots…"
                             else -> "Scanning…"
                         }
                     )
@@ -467,7 +467,7 @@ private fun TabPage(
             }
             groups.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(if (similar) "No similar files found" else if (screenshots) "No repeated screenshots found" else "No duplicates found")
+                    Text(if (similar) "No similar files found" else if (screenshots) "No lock screen screenshots found" else "No duplicates found")
                     if (vm.ignored.isNotEmpty()) Small("${vm.ignored.size} ${if (vm.ignored.size == 1) "folder" else "folders"} ignored")
                     if (dismissible && vm.dismissedCount > 0) DismissedRow(vm)
                 }

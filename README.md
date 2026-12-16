@@ -24,9 +24,9 @@ installing it updates the app in place and keeps your saved total and settings.
 - Each item shows MB saved and % reduced; the top card shows the all-time total (persisted, resettable).
 - **Find duplicates** lists exact copies and, in the **Similar** tab, the same photo or video saved in other sizes or
   qualities. Nothing is selected for you, *See in folder* shows what is around a file, and deleted files go to the trash.
-- The **Screenshots** tab groups screenshots of the same screen taken again and again, where only the clock or a
-  notification differs (for example ones a phone takes of its lock screen by itself). Each group shows a few samples;
-  *Select all* ticks the whole group, and *See all* lets you untick any worth keeping before deleting.
+- The **Lock screen** tab finds the lock screen screenshots some phones take by themselves when charging stops to
+  protect the battery, by reading the "Charging stopped to protect battery" line on them. *Select all* ticks them all,
+  and *See all* lets you untick any worth keeping before deleting.
 - If a compressed file ends up *larger* than the original it is not saved and not counted.
 
 ## Releasing an update

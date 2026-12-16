@@ -93,7 +93,7 @@ class ScanService : Service() {
             .setContentTitle(
                 when (s?.tab) {
                     DuplicatesTab.SIMILAR -> "Finding similar photos and videos"
-                    DuplicatesTab.SCREENSHOTS -> "Finding repeated screenshots"
+                    DuplicatesTab.SCREENSHOTS -> "Finding lock screen screenshots"
                     else -> "Looking for duplicates"
                 }
             )
@@ -138,7 +138,7 @@ class ScanService : Service() {
             val text = found.joinToString(" · ") { (tab, n) ->
                 when (tab) {
                     DuplicatesTab.SIMILAR -> if (n == 0) "No similar files" else "$n similar ${if (n == 1) "item" else "items"}"
-                    DuplicatesTab.SCREENSHOTS -> if (n == 0) "No repeated screenshots" else "$n ${if (n == 1) "group" else "groups"} of repeated screenshots"
+                    DuplicatesTab.SCREENSHOTS -> if (n == 0) "No lock screen screenshots" else "Lock screen screenshots found"
                     DuplicatesTab.EXACT -> "$n duplicates"
                 }
             }

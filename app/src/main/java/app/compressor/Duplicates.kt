@@ -39,7 +39,7 @@ data class DuplicateGroup(val id: String, val copies: List<LibraryItem>, val sim
     val extraBytes: Long get() = (if (repeated) copies else copies.drop(1)).sumOf { it.size }
 }
 
-enum class DuplicatesTab(val label: String) { EXACT("Exact copies"), SIMILAR("Similar"), SCREENSHOTS("Screenshots") }
+enum class DuplicatesTab(val label: String) { EXACT("Exact copies"), SIMILAR("Similar"), SCREENSHOTS("Lock screen") }
 
 /** Finds byte-for-byte identical photos and videos. Only files that share their exact size are ever read. */
 object DuplicateFinder {

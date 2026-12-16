@@ -23,6 +23,9 @@ android {
         versionCode = versionProps.getProperty("versionCode").toInt()
         versionName = versionProps.getProperty("versionName")
         buildConfigField("String", "GITHUB_REPO", "\"tranquilbubbles7-ux/compressor\"")
+        // Only the phone's kind of processor, so the text reading model isn't included four times over.
+        // Build with -Pemulator to also include the emulator's.
+        ndk { abiFilters += if (project.hasProperty("emulator")) listOf("arm64-v8a", "x86_64") else listOf("arm64-v8a") }
     }
 
     signingConfigs {
@@ -84,4 +87,7 @@ dependencies {
     implementation("io.coil-kt:coil-video:2.7.0")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    // Reads the text on lock screen screenshots ("Charging stopped to protect battery"), on the phone. The model is
+    // included (about 11 MB per processor type); the Play services version can't be tested on the emulator.
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 }

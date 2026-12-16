@@ -21,7 +21,9 @@ Android app (Kotlin, Jetpack Compose) that compresses photos and videos and find
 - Keep it out of the way: always start it hidden with `emulator\emulator.exe -avd ctest -no-window`, and shut it
   down when done testing (`adb emu kill`) so it doesn't need closing by hand.
 - The emulator has the release-signed app installed, so install `app-release.apk` (a debug APK fails with a signature
-  mismatch).
+  mismatch). Build it with `.\gradlew.bat assembleRelease -Pemulator`: releases only include the phone's processor type
+  (arm64) to keep the text reading model small, so a plain release build can't read text on the x86_64 emulator.
+- `examples/` holds the user's own screenshots for testing. It is git-ignored; never commit it.
 - In Git Bash, set `MSYS_NO_PATHCONV=1` before adb commands with device paths like `/sdcard/...`.
 - To test quickly: chain each step's taps, waits and checks in one `adb shell '...'` call. Check text with
   `uiautomator dump` + grep (toybox grep: no `\|` alternation), read scan progress from `dumpsys notification`, and
