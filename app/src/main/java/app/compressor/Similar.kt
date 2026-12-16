@@ -220,6 +220,21 @@ object SimilarFinder {
         }
     }
 
+    /** Full fingerprints of still pictures, remembered with those of the search for similar files. Unreadable ones are left out. */
+    internal suspend fun stills(context: Context, items: List<LibraryItem>, onProgress: (Float) -> Unit): List<Pair<LibraryItem, Fingerprint>> =
+        withContext(Dispatchers.Default) {
+            FingerprintStore(context).use { store ->
+                val known = runCatching { store.load() }.getOrDefault(emptyMap())
+                val done = AtomicInteger()
+                parallel(items, PICTURES_AT_ONCE) { item ->
+                    val print = known[FingerprintStore.key(item)]?.takeIf { !it.rough }
+                        ?: read(context, item, rough = false)?.also { runCatching { store.save(item, it) } }
+                    onProgress(done.incrementAndGet().toFloat() / items.size)
+                    print?.let { item to it }
+                }.filterNotNull()
+            }
+        }
+
     /** The roughly read entries that may look like another one. The limits are wide, so that none are missed. */
     private suspend fun maybeSimilar(entries: List<Entry>): List<Entry> {
         fun check(a: Entry, b: Entry, same: (Fingerprint.Frame, Fingerprint.Frame) -> Boolean) {

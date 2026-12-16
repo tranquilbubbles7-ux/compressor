@@ -29,13 +29,16 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 
-/** Files with exactly the same contents, oldest first; or if [similar], versions of the same picture or video, best first. */
-data class DuplicateGroup(val id: String, val copies: List<LibraryItem>, val similar: Boolean = false) {
-    /** Space used by all copies but the first. */
-    val extraBytes: Long get() = copies.drop(1).sumOf { it.size }
+/**
+ * Files with exactly the same contents, oldest first; or if [similar], versions of the same picture or video, best first;
+ * or if [repeated], screenshots of the same screen taken again and again, newest first.
+ */
+data class DuplicateGroup(val id: String, val copies: List<LibraryItem>, val similar: Boolean = false, val repeated: Boolean = false) {
+    /** Space used by all copies but the first; for repeated screenshots by all of them, as none is the one to keep. */
+    val extraBytes: Long get() = (if (repeated) copies else copies.drop(1)).sumOf { it.size }
 }
 
-enum class DuplicatesTab(val label: String) { EXACT("Exact copies"), SIMILAR("Similar") }
+enum class DuplicatesTab(val label: String) { EXACT("Exact copies"), SIMILAR("Similar"), SCREENSHOTS("Screenshots") }
 
 /** Finds byte-for-byte identical photos and videos. Only files that share their exact size are ever read. */
 object DuplicateFinder {
@@ -109,23 +112,35 @@ class DuplicatesViewModel(app: Application) : AndroidViewModel(app) {
         private set
     private var exact by mutableStateOf<List<DuplicateGroup>?>(null)
     private var similar by mutableStateOf<List<DuplicateGroup>?>(null)
+    private var repeated by mutableStateOf<List<DuplicateGroup>?>(null)
     /** The open tab's groups; null until they were first looked for. */
     val groups: List<DuplicateGroup>? get() = groupsIn(tab)
-    fun groupsIn(tab: DuplicatesTab): List<DuplicateGroup>? = if (tab == DuplicatesTab.EXACT) exact else shownSimilar
+    fun groupsIn(tab: DuplicatesTab): List<DuplicateGroup>? = if (tab == DuplicatesTab.EXACT) exact else shown.getValue(tab).value
 
-    /** What is being looked for now. Similar files come after exact copies, which needn't wait for them. */
-    private var searching by mutableStateOf<DuplicatesTab?>(null)
+    /** What is being looked for now. Similar files and repeated screenshots come after exact copies, which needn't wait for them. */
+    private var searchingState by mutableStateOf<DuplicatesTab?>(null)
+    private var searching: DuplicatesTab?
+        get() = searchingState
+        set(v) { searchingState = v; report() }
+    /** What is being looked for now, if anything. */
+    val searchingFor: DuplicatesTab? get() = searching
     /** Whether the open tab is still being filled. */
     val scanning: Boolean get() = searching == DuplicatesTab.EXACT || (searching != null && searching == tab)
-    /** Whether the similar files are from before the latest scan. */
-    private var similarOutdated = true
-    /** Whether the latest scan got through the exact copies, so that only similar files are left to look for. */
+    /** The tabs after the first whose groups are from before the latest scan. */
+    private val outdated = LATER.toMutableSet()
+    /** Whether the latest scan got through the exact copies, so that only the open tab's files are left to look for. */
     private var exactDone = false
     /** Which files are exactly the same, from the latest scan. */
     private var content: Map<Uri, String> = emptyMap()
 
     /** How far the current search is. */
-    private var searched by mutableStateOf(0f)
+    private var searchedState by mutableStateOf(0f)
+    private var searched: Float
+        get() = searchedState
+        set(v) { searchedState = v; report() }
+
+    /** Tells the notification shown while searching in the background how far the search is; also ends it. */
+    private fun report() { ScanStatus.state.value = searching?.let { ScanStatus.State(it, searched) } }
     /** Whether the search for similar files comes after one for exact copies, which then fills the start of its bar. */
     private var afterExact = false
     /** How far the search is; looking for similar files goes on while the other tab is open. Full once it is done. */
@@ -153,31 +168,50 @@ class DuplicatesViewModel(app: Application) : AndroidViewModel(app) {
     var ignored by mutableStateOf(prefs.getStringSet(IGNORED, null).orEmpty().toSet())
         private set
 
-    /** Similar files the user doesn't want listed, as the files of each group. Kept when the app closes. */
-    private var dismissed by mutableStateOf(prefs.getStringSet(DISMISSED, null).orEmpty().mapTo(HashSet()) { it.split(' ').toSet() } as Set<Set<String>>)
-    // A group comes back once it has a version that wasn't there when it was dismissed.
-    private val shownSimilar by derivedStateOf { similar?.filter { g -> dismissed.none { it.containsAll(files(g)) } } }
-    /** How many groups aren't listed because they were dismissed. */
-    val dismissedCount: Int get() = similar.orEmpty().size - shownSimilar.orEmpty().size
+    private fun dismissKey(tab: DuplicatesTab) = if (tab == DuplicatesTab.SIMILAR) DISMISSED else DISMISSED_REPEATED
+
+    /** Similar files and repeated screenshots the user doesn't want listed, as the files of each group. Kept when the app closes. */
+    private val dismissed = LATER.associateWith { t ->
+        @Suppress("UNCHECKED_CAST")
+        mutableStateOf(prefs.getStringSet(dismissKey(t), null).orEmpty().mapTo(HashSet()) { it.split(' ').toSet() } as Set<Set<String>>)
+    }
+    private fun found(tab: DuplicatesTab) = when (tab) {
+        DuplicatesTab.EXACT -> exact
+        DuplicatesTab.SIMILAR -> similar
+        DuplicatesTab.SCREENSHOTS -> repeated
+    }
+    // A group comes back once it has a file that wasn't there when it was dismissed.
+    private val shown = LATER.associateWith { t ->
+        derivedStateOf { found(t)?.filter { g -> dismissed.getValue(t).value.none { it.containsAll(files(g)) } } }
+    }
+    /** How many of the open tab's groups aren't listed because they were dismissed. */
+    val dismissedCount: Int get() = if (tab == DuplicatesTab.EXACT) 0 else found(tab).orEmpty().size - groupsIn(tab).orEmpty().size
     /** The last group dismissed, for Undo. */
     var lastDismissed by mutableStateOf<DuplicateGroup?>(null)
 
     private fun files(group: DuplicateGroup): Set<String> = group.copies.mapTo(HashSet()) { it.uri.toString() }
 
+    private fun tabOf(group: DuplicateGroup) = when {
+        group.repeated -> DuplicatesTab.SCREENSHOTS
+        group.similar -> DuplicatesTab.SIMILAR
+        else -> DuplicatesTab.EXACT
+    }
+
     fun dismiss(group: DuplicateGroup) {
-        saveDismissed(dismissed + setOf(files(group)))
+        val t = tabOf(group)
+        saveDismissed(t, dismissed.getValue(t).value + setOf(files(group)))
         val gone = group.copies.map { it.uri }.toSet()
-        markedIn(DuplicatesTab.SIMILAR).removeAll { it in gone }
+        markedIn(t).removeAll { it in gone }
         lastDismissed = group
     }
 
-    fun undoDismiss(group: DuplicateGroup) = saveDismissed(dismissed - setOf(files(group)))
+    fun undoDismiss(group: DuplicateGroup) = tabOf(group).let { t -> saveDismissed(t, dismissed.getValue(t).value - setOf(files(group))) }
 
-    fun showDismissed() = saveDismissed(emptySet())
+    fun showDismissed() { if (tab != DuplicatesTab.EXACT) saveDismissed(tab, emptySet()) }
 
-    private fun saveDismissed(groups: Set<Set<String>>) {
-        dismissed = groups
-        prefs.edit().putStringSet(DISMISSED, groups.mapTo(HashSet()) { it.joinToString(" ") }).apply()
+    private fun saveDismissed(tab: DuplicatesTab, groups: Set<Set<String>>) {
+        dismissed.getValue(tab).value = groups
+        prefs.edit().putStringSet(dismissKey(tab), groups.mapTo(HashSet()) { it.joinToString(" ") }).apply()
     }
 
     fun ignore(dir: String) {
@@ -199,13 +233,15 @@ class DuplicatesViewModel(app: Application) : AndroidViewModel(app) {
     private fun refresh(sort: Boolean) {
         val present = library.filter { it.dir !in ignored }.mapTo(HashSet()) { it.uri }
         fun clean(groups: List<DuplicateGroup>) = groups.map { g -> g.copy(copies = g.copies.filter { it.uri in present }) }
-            // Versions that are all exactly the same belong in the other tab only.
-            .filter { g -> g.copies.size > 1 && (!g.similar || g.copies.distinctBy { content[it.uri] ?: it.uri }.size > 1) }
-            .let { if (sort) it.sortedByDescending { g -> g.extraBytes } else it }
+            // Versions that are all exactly the same belong in the first tab only.
+            .filter { g -> g.copies.size >= (if (g.repeated) RepeatedScreenshots.MIN_GROUP else 2) && (!g.similar || g.copies.distinctBy { content[it.uri] ?: it.uri }.size > 1) }
+            // Repeated screenshots by how many there are: those are what a phone that takes them by itself has most of.
+            .let { if (sort) it.sortedByDescending { g -> if (g.repeated) g.copies.size.toLong() else g.extraBytes } else it }
         exact = exact?.let(::clean)
         similar = similar?.let(::clean)
-        for ((tab, groups) in listOf(DuplicatesTab.EXACT to exact, DuplicatesTab.SIMILAR to similar)) {
-            val still = groups.orEmpty().flatMap { g -> g.copies.map { it.uri } }.toSet()
+        repeated = repeated?.let(::clean)
+        for (tab in DuplicatesTab.entries) {
+            val still = found(tab).orEmpty().flatMap { g -> g.copies.map { it.uri } }.toSet()
             marks.getValue(tab).retainAll { it in still }
         }
     }
@@ -214,18 +250,36 @@ class DuplicatesViewModel(app: Application) : AndroidViewModel(app) {
 
     fun open(tab: DuplicatesTab) {
         this.tab = tab
-        // Similar files are only looked for when asked for: the first time, every photo has to be opened.
-        if (tab == DuplicatesTab.SIMILAR && similarOutdated && searching == null) search(exactToo = !exactDone)
+        // Similar files and repeated screenshots are only looked for when asked for: the first time, every photo has to be
+        // opened. A search under way is finished first, then goes on with the open tab.
+        if (tab in outdated) {
+            if (searching == null) search(exactToo = !exactDone)
+            else ScanService.start(getApplication()) // asked for now, while the app is in front
+        }
     }
 
     fun scan() = search(exactToo = true)
 
+    /** Scans again, unless a search is still under way (it may have gone on while the screen was closed). */
+    fun scanIfIdle() { if (searching == null) scan() }
+
+    /** Whether to ask once for showing notifications, so the search can show how far it is while the app is in the background. */
+    fun askNotificationsOnce(): Boolean = !prefs.getBoolean(ASKED_NOTIFICATIONS, false).also { prefs.edit().putBoolean(ASKED_NOTIFICATIONS, true).apply() }
+
+    /**
+     * Searches for exact copies if [exactToo], then for the open tab's files, and for those of any other tab opened
+     * meanwhile. Each goes on to the end with the app in the background (the view model lives as long as the app) or
+     * this screen closed; a foreground service keeps Android from stopping it.
+     */
     private fun search(exactToo: Boolean) {
         job?.cancel()
+        // Searches that open every photo take long; a search for exact copies only does if a tab like that is opened.
+        if (tab != DuplicatesTab.EXACT) ScanService.start(getApplication())
         job = viewModelScope.launch {
-            searching = if (exactToo) DuplicatesTab.EXACT else DuplicatesTab.SIMILAR
+            val finished = ArrayList<Pair<DuplicatesTab, Int>>()
+            searching = if (exactToo) DuplicatesTab.EXACT else tab
             afterExact = exactToo
-            similarOutdated = true
+            if (exactToo) outdated += LATER
             searched = 0f
             try {
                 val ctx = getApplication<Application>()
@@ -238,12 +292,18 @@ class DuplicatesViewModel(app: Application) : AndroidViewModel(app) {
                     exactDone = true
                     refresh(sort = true)
                 }
-                if (tab == DuplicatesTab.SIMILAR) {
-                    searching = DuplicatesTab.SIMILAR
+                // The open tab, then whichever is open once that is done, until the open one is up to date.
+                while (true) {
+                    val next = tab.takeIf { it in outdated } ?: break
+                    searching = next
                     searched = 0f
-                    similar = SimilarFinder.find(ctx, library.filter { it.dir !in ignored }, content) { if (it > searched) searched = it } // several files are read at once
-                    similarOutdated = false
+                    val items = library.filter { it.dir !in ignored }
+                    val progress = { p: Float -> if (p > searched) searched = p } // several files are read at once
+                    if (next == DuplicatesTab.SIMILAR) similar = SimilarFinder.find(ctx, items, content, progress)
+                    else repeated = RepeatedScreenshots.find(ctx, items, progress)
+                    outdated -= next
                     refresh(sort = true) // files may have been deleted meanwhile
+                    finished += next to groupsIn(next).orEmpty().size
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -251,8 +311,12 @@ class DuplicatesViewModel(app: Application) : AndroidViewModel(app) {
                 message = "Couldn't scan: ${e.message ?: e.javaClass.simpleName}"
                 if (exact == null) exact = emptyList()
                 if (tab == DuplicatesTab.SIMILAR && similar == null) similar = emptyList()
+                if (tab == DuplicatesTab.SCREENSHOTS && repeated == null) repeated = emptyList()
             } finally {
-                if (coroutineContext[Job] == job) searching = null
+                if (coroutineContext[Job] == job) {
+                    searching = null // which also ends the service
+                    ScanService.notifyDone(getApplication(), finished)
+                }
             }
         }
     }
@@ -266,10 +330,21 @@ class DuplicatesViewModel(app: Application) : AndroidViewModel(app) {
         if (!marked.remove(item.uri) && groupOf(item.uri) != null) marked.add(item.uri)
     }
 
-    /** The files of which no copy would be left after deleting [uris]. */
+    /** The files of which no copy would be left after deleting [uris]. Not repeated screenshots: those are all meant to go. */
     fun wipedBy(uris: List<Uri>): List<DuplicateGroup> {
         val gone = uris.toSet()
-        return groups.orEmpty().filter { g -> g.copies.all { it.uri in gone } }
+        return groups.orEmpty().filter { g -> !g.repeated && g.copies.all { it.uri in gone } }
+    }
+
+    fun allMarked(group: DuplicateGroup): Boolean = marked.toSet().let { m -> group.copies.all { it.uri in m } }
+
+    fun markedCount(group: DuplicateGroup): Int = marked.toSet().let { m -> group.copies.count { it.uri in m } }
+
+    /** Ticks every screenshot of [group], or unticks them all if they already are. */
+    fun toggleAll(group: DuplicateGroup) {
+        val uris = group.copies.map { it.uri }
+        if (allMarked(group)) marked.removeAll(uris.toSet())
+        else marked.toSet().let { m -> marked.addAll(uris.filter { it !in m }) }
     }
 
     /** [before] plus the files of [range] that may be ticked: those with duplicates. */
@@ -288,7 +363,7 @@ class DuplicatesViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun checkedForDeletion(): List<Uri> = withContext(Dispatchers.IO) {
         groups.orEmpty().flatMap { g ->
             val (remove, keep) = g.copies.partition { it.uri in marked }
-            if (remove.isNotEmpty() && (keep.isEmpty() || keep.any { isUnchanged(it) })) remove.filter { isUnchanged(it) }.map { it.uri } else emptyList()
+            if (remove.isNotEmpty() && (g.repeated || keep.isEmpty() || keep.any { isUnchanged(it) })) remove.filter { isUnchanged(it) }.map { it.uri } else emptyList()
         }
     }
 
@@ -310,6 +385,10 @@ class DuplicatesViewModel(app: Application) : AndroidViewModel(app) {
     private companion object {
         const val IGNORED = "ignored_folders"
         const val DISMISSED = "dismissed_similar"
+        const val DISMISSED_REPEATED = "dismissed_repeated_screenshots"
+        const val ASKED_NOTIFICATIONS = "asked_notifications"
+        /** The tabs whose files are only looked for once the tab is opened. */
+        val LATER = listOf(DuplicatesTab.SIMILAR, DuplicatesTab.SCREENSHOTS)
         /** The part of the bar for exact copies when similar files are looked for too, which takes much longer. */
         const val EXACT_SHARE = 0.1f
     }

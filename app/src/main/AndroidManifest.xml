@@ -14,6 +14,11 @@
     <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" />
     <!-- Optional: lets Replace work without Android asking every time (you switch it on in Android's settings). -->
     <uses-permission android:name="android.permission.MANAGE_MEDIA" />
+    <!-- Keeps the search for similar files and repeated screenshots going while the app is in the background. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Shows how far that search is, and what it found once done. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Lets the app find the gallery apps that can pick photos/videos. -->
     <queries>
@@ -28,6 +33,7 @@
     </queries>
 
     <application
+        android:name=".CompressorApp"
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
@@ -56,5 +62,6 @@
             </intent-filter>
         </activity>
         <receiver android:name=".InstallResultReceiver" android:exported="false" />
+        <service android:name=".ScanService" android:exported="false" android:foregroundServiceType="dataSync" />
     </application>
 </manifest>

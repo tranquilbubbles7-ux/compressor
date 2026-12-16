@@ -151,8 +151,7 @@ fun DuplicatesScreen(vm: DuplicatesViewModel, imageLoader: ImageLoader, onBack: 
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val similar = vm.tab == DuplicatesTab.SIMILAR
-    val exactList = rememberLazyListState()
-    val similarList = rememberLazyListState()
+    val lists = DuplicatesTab.entries.map { rememberLazyListState() }
     val pager = rememberPagerState(vm.tab.ordinal) { DuplicatesTab.entries.size }
     LaunchedEffect(pager) {
         snapshotFlow { DuplicatesTab.entries[pager.currentPage] }.collect { if (it != vm.tab) vm.open(it) }
@@ -162,6 +161,9 @@ fun DuplicatesScreen(vm: DuplicatesViewModel, imageLoader: ImageLoader, onBack: 
     var viewing by remember { mutableStateOf<Pair<List<LibraryItem>, Int>?>(null) }
     var confirm by remember { mutableStateOf<List<Uri>?>(null) }
     var showIgnored by remember { mutableStateOf(false) }
+    // The group of repeated screenshots shown in full, by its id: it stays open while some of its files are deleted.
+    var reviewingId by remember { mutableStateOf<String?>(null) }
+    val reviewing = reviewingId?.let { id -> vm.groups?.firstOrNull { it.id == id } }
     // Height of the bar at the bottom, for placing messages right above it.
     var barHeight by remember { mutableIntStateOf(0) }
 
@@ -175,8 +177,17 @@ fun DuplicatesScreen(vm: DuplicatesViewModel, imageLoader: ImageLoader, onBack: 
         permission.launch(if (allowed) arrayOf(location) else Originals.READ_PERMISSIONS + location)
     }
     LaunchedEffect(Unit) {
-        // Location access makes the comparison see each file's exact bytes.
-        if (allowed && Originals.canReadLocation(context)) vm.scan() else askAccess()
+        // Location access makes the comparison see each file's exact bytes. A search that went on while the screen was
+        // closed is left to finish.
+        if (allowed && Originals.canReadLocation(context)) vm.scanIfIdle() else askAccess()
+    }
+    // The long searches go on in the background, with a notification saying how far they are; asked for once.
+    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(vm.tab, allowed) {
+        val permission = android.Manifest.permission.POST_NOTIFICATIONS
+        if (vm.tab != DuplicatesTab.EXACT && allowed && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            context.checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED && vm.askNotificationsOnce()
+        ) notifications.launch(permission)
     }
 
     var afterRequest by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -227,6 +238,7 @@ fun DuplicatesScreen(vm: DuplicatesViewModel, imageLoader: ImageLoader, onBack: 
     BackHandler {
         when {
             locating != null -> locating = null
+            reviewing != null -> reviewingId = null
             showIgnored -> showIgnored = false
             vm.marked.isNotEmpty() -> vm.marked.clear()
             else -> onBack()
@@ -250,6 +262,16 @@ fun DuplicatesScreen(vm: DuplicatesViewModel, imageLoader: ImageLoader, onBack: 
                         onBack = { locating = null },
                     )
                 }
+            } else if (reviewing != null) {
+                key(reviewing.id) {
+                    RepeatedGrid(
+                        vm, reviewing, imageLoader,
+                        onOpen = { items, i -> viewing = items to i },
+                        onDelete = startDelete,
+                        onBarHeight = { barHeight = it },
+                        onBack = { reviewingId = null },
+                    )
+                }
             } else if (showIgnored) {
                 IgnoredFoldersScreen(vm, imageLoader, onBack = { showIgnored = false })
             } else {
@@ -266,7 +288,10 @@ fun DuplicatesScreen(vm: DuplicatesViewModel, imageLoader: ImageLoader, onBack: 
                             IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
                             Column(Modifier.weight(1f)) {
                                 Text("Duplicates", style = MaterialTheme.typography.titleMedium)
-                                if (!groups.isNullOrEmpty()) Small("${groups.size} ${if (similar) "similar " else ""}${if (groups.size == 1) "item" else "items"} · ${formatSize(groups.sumOf { it.extraBytes })}")
+                                if (!groups.isNullOrEmpty()) Small(
+                                    if (vm.tab == DuplicatesTab.SCREENSHOTS) "${groups.sumOf { it.copies.size }} repeated screenshots · ${formatSize(groups.sumOf { it.extraBytes })}"
+                                    else "${groups.size} ${if (similar) "similar " else ""}${if (groups.size == 1) "item" else "items"} · ${formatSize(groups.sumOf { it.extraBytes })}"
+                                )
                             }
                             IconButton(onClick = { showIgnored = true }) { Icon(Icons.Filled.FolderOff, "Ignored folders") }
                             IconButton(onClick = { vm.scan() }, enabled = allowed && !vm.scanning) { Icon(Icons.Filled.Refresh, "Scan again") }
@@ -290,9 +315,10 @@ fun DuplicatesScreen(vm: DuplicatesViewModel, imageLoader: ImageLoader, onBack: 
                             // Not necessarily the open tab: both are in view while swiping.
                             val t = DuplicatesTab.entries[page]
                             TabPage(
-                                t, vm, imageLoader, if (t == DuplicatesTab.SIMILAR) similarList else exactList, allowed, askAccess,
+                                t, vm, imageLoader, lists[page], allowed, askAccess,
                                 onView = { items, i -> viewing = items to i },
                                 onLocate = { locating = it },
+                                onReview = { reviewingId = it.id },
                             )
                         }
                         // Clear and Delete float over the list, clear of Android's navigation. A quick fade in place;
@@ -336,7 +362,7 @@ fun DuplicatesScreen(vm: DuplicatesViewModel, imageLoader: ImageLoader, onBack: 
                 )
             }
             // Floats like Clear and Delete, above those or the bar at the bottom if there is one.
-            val aboveBar = viewing == null && (locating != null || (!showIgnored && vm.marked.isNotEmpty()))
+            val aboveBar = viewing == null && (locating != null || reviewing != null || (!showIgnored && vm.marked.isNotEmpty()))
             SnackbarHost(
                 snackbar,
                 Modifier.align(Alignment.BottomCenter).then(
@@ -395,10 +421,13 @@ private fun TabPage(
     askAccess: () -> Unit,
     onView: (List<LibraryItem>, Int) -> Unit,
     onLocate: (LibraryItem) -> Unit,
+    onReview: (DuplicateGroup) -> Unit,
 ) {
     val groups = vm.groupsIn(tab)
     val marked = vm.markedIn(tab)
     val similar = tab == DuplicatesTab.SIMILAR
+    val screenshots = tab == DuplicatesTab.SCREENSHOTS
+    val dismissible = tab != DuplicatesTab.EXACT
     Box(Modifier.fillMaxSize()) {
         when {
             !allowed -> Column(Modifier.padding(24.dp)) {
@@ -408,14 +437,24 @@ private fun TabPage(
             }
             groups == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Small(if (similar) "Comparing photos and videos…" else "Scanning…")
+                    val other = vm.searchingFor.takeIf { it != null && it != DuplicatesTab.EXACT && it != tab }
+                    Small(
+                        when {
+                            other != null -> "Starts once the search for ${if (other == DuplicatesTab.SIMILAR) "similar files" else "repeated screenshots"} is done"
+                            similar -> "Comparing photos and videos…"
+                            screenshots -> "Comparing screenshots…"
+                            else -> "Scanning…"
+                        }
+                    )
+                    if (dismissible) Small("You can leave the app meanwhile.")
                 }
             }
             groups.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(if (similar) "No similar files found" else "No duplicates found")
+                    Text(if (similar) "No similar files found" else if (screenshots) "No repeated screenshots found" else "No duplicates found")
+                    if (screenshots) Box(Modifier.padding(horizontal = 32.dp, vertical = 4.dp)) { Small(REPEATED_HINT, maxLines = 4) }
                     if (vm.ignored.isNotEmpty()) Small("${vm.ignored.size} ${if (vm.ignored.size == 1) "folder" else "folders"} ignored")
-                    if (similar && vm.dismissedCount > 0) DismissedRow(vm)
+                    if (dismissible && vm.dismissedCount > 0) DismissedRow(vm)
                 }
             }
             else -> {
@@ -428,19 +467,29 @@ private fun TabPage(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
+                    if (screenshots) item(key = "hint") { Box(Modifier.padding(horizontal = 4.dp)) { Small(REPEATED_HINT, maxLines = 4) } }
                     // Not animated: every jump with the scroll bar would fade the cards in again.
                     items(groups, key = { it.id }) { g ->
-                        GroupCard(
+                        if (g.repeated) RepeatedCard(
+                            g, vm, marked, imageLoader,
+                            onView = { i -> onView(g.copies, i) },
+                            onReview = { onReview(g) },
+                        )
+                        else GroupCard(
                             g, vm, marked, imageLoader,
                             onView = { i -> onView(g.copies, i) },
                             onLocate = onLocate,
                         )
                     }
-                    if (similar && vm.dismissedCount > 0) item(key = "dismissed") { DismissedRow(vm, Modifier.fillMaxWidth()) }
+                    if (dismissible && vm.dismissedCount > 0) item(key = "dismissed") { DismissedRow(vm, Modifier.fillMaxWidth()) }
                 }
                 // A group's title, its "Original" label and the gap below it are a bit over half as high as one copy.
-                val dismissed = similar && vm.dismissedCount > 0
-                val heights = remember(groups, dismissed) { groups.map { it.copies.size + 0.6f } + if (dismissed) listOf(0.5f) else emptyList() }
+                // A card of repeated screenshots is about as high as three copies; the hint above them about half of one.
+                val dismissed = dismissible && vm.dismissedCount > 0
+                val heights = remember(groups, dismissed, screenshots) {
+                    (if (screenshots) listOf(0.5f) else emptyList()) + groups.map { if (it.repeated) 3f else it.copies.size + 0.6f } +
+                        if (dismissed) listOf(0.5f) else emptyList()
+                }
                 ListScrollbar(
                     listState, heights,
                     Modifier.align(Alignment.CenterEnd).padding(top = 8.dp, bottom = navBar + 8.dp),
@@ -542,6 +591,157 @@ private fun GroupCard(
                 }
                 SelectButton(item, item.uri in marked) { if (marked === vm.marked) vm.toggle(item) } // not while swiping away
             }
+        }
+    }
+}
+
+private const val REPEATED_HINT = "Screenshots of the same screen taken again and again, such as ones your phone takes of the lock screen by itself. " +
+    "Only the clock or a notification differs. Nothing is selected until you choose."
+
+/** Thumbnails of the group's screenshots spread over when they were taken, so it is clear at a glance what they all show. */
+private const val SAMPLES = 4
+
+/** How a screenshot is shown in full: as tall as it is, or a phone's usual shape until it is known. */
+private fun shape(item: LibraryItem): Float = if (item.width > 0 && item.height > 0) item.width.toFloat() / item.height else 9f / 20f
+
+/** A group of repeated screenshots: how many there are and when, a few of them, and buttons to tick all or look at every one. */
+@Composable
+private fun RepeatedCard(
+    group: DuplicateGroup,
+    vm: DuplicatesViewModel,
+    marked: List<Uri>,
+    imageLoader: ImageLoader,
+    onView: (Int) -> Unit,
+    onReview: () -> Unit,
+) {
+    val n = group.copies.size
+    val ticked = remember(group, marked.size) { marked.toSet().let { m -> group.copies.count { it.uri in m } } }
+    val active = marked === vm.marked // not while swiping away
+    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)) {
+        Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+                Text("$n screenshots · ${formatSize(group.extraBytes)}", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                // Newest first, so the last one is the oldest.
+                Small("${dayText(group.copies.last())} – ${dayText(group.copies.first())}")
+            }
+            // Screenshots of the same screen worth keeping.
+            TextButton(onClick = { vm.dismiss(group) }, contentPadding = PaddingValues(horizontal = 12.dp), modifier = Modifier.height(34.dp)) {
+                Icon(Icons.Filled.Close, null, Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Dismiss", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        val samples = remember(group) { (0 until SAMPLES).map { it * (n - 1) / (SAMPLES - 1) }.distinct() }
+        Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            samples.forEach { i ->
+                val item = group.copies[i]
+                Box(Modifier.weight(1f).aspectRatio(shape(item)).clip(RoundedCornerShape(6.dp)).clickable { onView(i) }) {
+                    Thumb(item, imageLoader)
+                    if (item.uri in marked) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(start = 4.dp, end = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onReview, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                Icon(Icons.Filled.PhotoLibrary, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("See all $n")
+            }
+            Spacer(Modifier.weight(1f))
+            if (ticked in 1 until n) Small("$ticked selected")
+            TextButton(onClick = { if (active) vm.toggleAll(group) }, contentPadding = PaddingValues(horizontal = 12.dp)) {
+                Text(if (ticked == n) "Unselect all" else "Select all")
+            }
+        }
+    }
+}
+
+/**
+ * Every screenshot of a group, newest first, to untick the odd one worth keeping before deleting the rest. A tap ticks
+ * or unticks one, long-press and drag a range; the corner icon opens it full screen.
+ */
+@Composable
+private fun RepeatedGrid(
+    vm: DuplicatesViewModel,
+    group: DuplicateGroup,
+    imageLoader: ImageLoader,
+    onOpen: (List<LibraryItem>, Int) -> Unit,
+    onDelete: () -> Unit,
+    onBarHeight: (Int) -> Unit,
+    onBack: () -> Unit,
+) {
+    val items = group.copies
+    val ticked = remember(group, vm.marked.size) { vm.markedCount(group) }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to screenshots") }
+            Column(Modifier.weight(1f)) {
+                Text("${items.size} screenshots", style = MaterialTheme.typography.titleMedium)
+                Small("${formatSize(group.extraBytes)} · newest first")
+            }
+            TextButton(onClick = { vm.toggleAll(group) }) { Text(if (ticked == items.size) "Unselect all" else "Select all") }
+        }
+        val grid = rememberLazyGridState()
+        val haptics = LocalHapticFeedback.current
+        val drag = remember(items, grid) { DragSelect(grid, items, vm.marked) }
+        LaunchedEffect(drag.autoScroll) {
+            while (drag.autoScroll != 0f) {
+                grid.scrollBy(drag.autoScroll)
+                drag.update()
+                delay(16)
+            }
+        }
+        UnderBar(
+            Modifier.weight(1f),
+            bar = {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 3.dp,
+                    modifier = Modifier.onSizeChanged { onBarHeight(it.height) },
+                ) {
+                    Box(Modifier.fillMaxWidth().navigationBarsPadding().heightIn(min = 44.dp).padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 6.dp), contentAlignment = Alignment.CenterStart) {
+                        if (vm.marked.isNotEmpty()) SelectionRow(vm, onDelete)
+                        else Small("Tap to select. Long-press and drag to select many.")
+                    }
+                }
+            },
+        ) { covered ->
+            LazyVerticalGrid(
+                state = grid,
+                userScrollEnabled = !drag.active,
+                columns = GridCells.Fixed(COLUMNS),
+                contentPadding = PaddingValues(start = 2.dp, top = 2.dp, end = 2.dp, bottom = covered + 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.fillMaxSize().pointerInput(drag) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = { if (drag.start(it)) haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
+                        onDrag = { change, _ ->
+                            change.consume()
+                            drag.move(change.position, size.height.toFloat() - grid.layoutInfo.afterContentPadding, 64.dp.toPx())
+                        },
+                        onDragEnd = { drag.end() },
+                        onDragCancel = { drag.end() },
+                    )
+                },
+            ) {
+                // A long-press already ticked the item; its release must not also count as a tap.
+                fun tap(action: () -> Unit) { if (drag.swallowTap) drag.swallowTap = false else action() }
+                items(items, key = { it.uri.toString() }) { item ->
+                    val marked = item.uri in vm.marked
+                    Box(
+                        Modifier.aspectRatio(shape(item))
+                            .toggleable(marked, role = Role.Checkbox) { tap { vm.toggle(item) } }
+                            .semantics { contentDescription = "Select ${item.name}" },
+                    ) {
+                        Thumb(item, imageLoader)
+                        if (marked) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
+                        SelectionMark(marked, Modifier.align(Alignment.TopStart).padding(5.dp).size(22.dp))
+                        ExpandIcon(Modifier.align(Alignment.BottomEnd)) { tap { onOpen(items, items.indexOf(item)) } }
+                    }
+                }
+            }
+            GridScrollbar(grid, COLUMNS, Modifier.align(Alignment.TopEnd).padding(top = 2.dp, bottom = covered + 2.dp))
         }
     }
 }
@@ -758,6 +958,8 @@ internal fun files(n: Int) = if (n == 1) "1 file" else "$n files"
 internal fun pixels(item: LibraryItem): String? = if (item.width > 0) "${item.width}×${item.height}" else null
 
 private fun dateText(item: LibraryItem): String = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(item.date))
+
+private fun dayText(item: LibraryItem): String = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(item.date))
 
 /** The folder a file is in, as file managers show it: "DCIM/Camera", or "SD card/DCIM/Camera". */
 internal fun folderPath(item: LibraryItem): String = folderPath(item.dir).ifEmpty { item.folderName }

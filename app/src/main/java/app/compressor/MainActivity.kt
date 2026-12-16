@@ -26,6 +26,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.IntentCompat
+import androidx.lifecycle.ViewModelProvider
 import coil.ImageLoader
 import coil.decode.VideoFrameDecoder
 import app.compressor.ui.AppTheme
@@ -37,10 +38,15 @@ import app.compressor.ui.PickerScreen
 class MainActivity : ComponentActivity() {
 
     private val vm: CompressorViewModel by viewModels()
-    private val duplicates: DuplicatesViewModel by viewModels()
+    // Lives as long as the app, not this screen, so a search goes on while the app is in the background or closed with Back.
+    private val duplicates: DuplicatesViewModel by lazy {
+        ViewModelProvider(application as CompressorApp, ViewModelProvider.AndroidViewModelFactory.getInstance(application))[DuplicatesViewModel::class.java]
+    }
 
     /** Counts shares received while the app was already open. */
     private var shares by mutableIntStateOf(0)
+    /** Counts taps on the search's notification, which opens the duplicates. */
+    private var openDuplicates by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,7 +55,10 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
-        if (savedInstanceState == null) handleShare(intent)
+        if (savedInstanceState == null) {
+            handleShare(intent)
+            if (intent.action == ScanService.ACTION_OPEN_DUPLICATES) openDuplicates++
+        }
 
         val imageLoader = ImageLoader.Builder(this)
             .components {
@@ -69,6 +78,9 @@ class MainActivity : ComponentActivity() {
                 // Files shared while another screen is open: go to the list they were added to.
                 LaunchedEffect(shares) {
                     if (shares > 0) { compareId = null; picking = null; showDuplicates = false }
+                }
+                LaunchedEffect(openDuplicates) {
+                    if (openDuplicates > 0) { compareId = null; picking = null; showDuplicates = true }
                 }
                 val running = vm.isRunning
                 LaunchedEffect(running) {
@@ -112,6 +124,17 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (handleShare(intent)) shares++
+        if (intent.action == ScanService.ACTION_OPEN_DUPLICATES) openDuplicates++
+    }
+
+    override fun onStart() {
+        super.onStart()
+        ScanStatus.visible = true
+    }
+
+    override fun onStop() {
+        super.onStop()
+        ScanStatus.visible = false
     }
 
     /** Accepts photos/videos shared to the app from a gallery or file manager. False if nothing was shared. */
