@@ -37,9 +37,11 @@ object RepeatedScreenshots {
     /** Groups of at least [MIN_GROUP] screenshots of the same screen, the largest first, each newest first. */
     suspend fun find(context: Context, items: List<LibraryItem>, onProgress: (Float) -> Unit): List<DuplicateGroup> {
         val shots = items.filter(::isScreenshot)
-        val prints = SimilarFinder.stills(context, shots) { onProgress(0.95f * it) }
+        // Reading screenshots that were never read takes the most time; once they were, grouping them does.
+        var readEnd = 0.95f
+        val prints = SimilarFinder.stills(context, shots, onUnread = { readEnd = 0.1f + 0.6f * it }) { onProgress(readEnd * it) }
         return withContext(Dispatchers.Default) {
-            group(prints).filter { it.items.size >= MIN_GROUP }.map { g ->
+            group(prints) { onProgress(readEnd + (1 - readEnd) * it) }.filter { it.items.size >= MIN_GROUP }.map { g ->
                 val copies = g.items.map { it.copy(width = g.width, height = g.height) }.sortedByDescending { it.date }
                 DuplicateGroup("repeated ${copies.last().uri}", copies, repeated = true)
             }.sortedByDescending { it.copies.size }
@@ -56,10 +58,13 @@ object RepeatedScreenshots {
      * latest screenshots, so a clock that shows a different time every day doesn't matter. Groups added to lately are
      * tried first: the same screen tends to come back.
      */
-    private suspend fun group(prints: List<Pair<LibraryItem, Fingerprint>>): List<Group> {
+    private suspend fun group(prints: List<Pair<LibraryItem, Fingerprint>>, onProgress: (Float) -> Unit): List<Group> {
         val groups = ArrayList<Group>()
-        for ((item, print) in prints.sortedBy { it.first.date }) {
+        for ((n, pair) in prints.sortedBy { it.first.date }.withIndex()) {
+            val (item, print) = pair
             coroutineContext.ensureActive()
+            // Each screenshot is compared with more groups than the one before, so the work done grows with the square.
+            if (n % 32 == 0) onProgress((n.toFloat() / prints.size).let { it * it })
             val frame = print.frames[0]
             val i = groups.indexOfFirst { g -> g.width == print.width && g.height == print.height && g.recent.any { alike(it, frame) } }
             val g = if (i >= 0) groups.removeAt(i) else Group(print.width, print.height)
@@ -84,6 +89,7 @@ object RepeatedScreenshots {
         // are spread over all of it: if half of those differ, the screenshots aren't of the same screen.
         for (k in 1..n) {
             if (abs(a[i] - b[i]) > step && ++changed > limit) return false
+            if (k == SAMPLE / 4 && changed > SAMPLE / 4 * 2 / 3) return false // most often enough, and 4 times quicker
             if (k == SAMPLE && changed > SAMPLE / 2) return false
             i = (i + 37) % n
         }

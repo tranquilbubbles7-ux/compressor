@@ -23,3 +23,8 @@ Android app (Kotlin, Jetpack Compose) that compresses photos and videos and find
 - The emulator has the release-signed app installed, so install `app-release.apk` (a debug APK fails with a signature
   mismatch).
 - In Git Bash, set `MSYS_NO_PATHCONV=1` before adb commands with device paths like `/sdcard/...`.
+- To test quickly: chain each step's taps, waits and checks in one `adb shell '...'` call. Check text with
+  `uiautomator dump` + grep (toybox grep: no `\|` alternation), read scan progress from `dumpsys notification`, and
+  only take screenshots for visual checks, scaled down.
+- Test data on the emulator: ~6,000 photos in `Pictures/gen*` and ~2,400 in `Pictures/Screenshots`, so scans take
+  about as long as on a big phone library.

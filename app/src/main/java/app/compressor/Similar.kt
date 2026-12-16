@@ -186,6 +186,15 @@ object SimilarFinder {
             // Opening videos is slow, and only ones of the same length can be the same.
             val todo = pictures + sameLength(videos)
             val known = runCatching { store.load() }.getOrDefault(emptyMap())
+            // How much of the bar each step gets. Reading a file that was never read is by far the slowest part; once
+            // most were read before, comparing them takes most of the time, and more so the more there are.
+            val unread = todo.count { known[FingerprintStore.key(it)] == null }.toFloat() / todo.size.coerceAtLeast(1)
+            val readEnd = 0.1f + 0.5f * unread
+            val rest = 1f - readEnd
+            val firstLookEnd = readEnd + 0.35f * rest
+            val fullReadEnd = firstLookEnd + 0.1f * rest
+            val candidatesEnd = fullReadEnd + 0.35f * rest
+            fun between(start: Float, end: Float) = { p: Float -> onProgress(start + (end - start) * p) }
             /** Reads [files] while the progress goes from [start] to [end]. */
             suspend fun readAll(files: List<LibraryItem>, start: Float, end: Float, rough: Boolean): List<Entry> {
                 val done = AtomicInteger()
@@ -197,16 +206,17 @@ object SimilarFinder {
                 }
                 val (moving, still) = files.partition { it.durationMs > 0 }
                 return (parallel(still, PICTURES_AT_ONCE, ::entry) + parallel(moving, VIDEOS_AT_ONCE, ::entry)).filterNotNull()
+                    .also { onProgress(end) }
             }
             // Most files look like no other, which a quick look at each can already tell.
-            val first = readAll(todo, 0f, 0.6f, rough = true)
-            val unsure = maybeSimilar(first)
-            val entries = first.filter { !it.print.rough } + readAll(unsure.map { it.item }, 0.6f, 0.9f, rough = false)
+            val first = readAll(todo, 0f, readEnd, rough = true)
+            val unsure = maybeSimilar(first, between(readEnd, firstLookEnd))
+            val entries = first.filter { !it.print.rough } + readAll(unsure.map { it.item }, firstLookEnd, fullReadEnd, rough = false)
 
-            val sets = connected(candidates(entries))
+            val sets = connected(candidates(entries, between(fullReadEnd, candidatesEnd)))
             val checked = AtomicInteger()
             val groups = parallel(sets, PICTURES_AT_ONCE) { set ->
-                split(context, store, set).also { onProgress(0.9f + 0.1f * checked.incrementAndGet() / sets.size) }
+                split(context, store, set).also { onProgress(candidatesEnd + (1 - candidatesEnd) * checked.incrementAndGet() / sets.size) }
             }.flatten()
             runCatching { store.keepOnly(items) }
 
@@ -221,10 +231,17 @@ object SimilarFinder {
     }
 
     /** Full fingerprints of still pictures, remembered with those of the search for similar files. Unreadable ones are left out. */
-    internal suspend fun stills(context: Context, items: List<LibraryItem>, onProgress: (Float) -> Unit): List<Pair<LibraryItem, Fingerprint>> =
+    internal suspend fun stills(
+        context: Context,
+        items: List<LibraryItem>,
+        /** Told first which share of [items] was never read before, which is what takes time. */
+        onUnread: (Float) -> Unit = {},
+        onProgress: (Float) -> Unit,
+    ): List<Pair<LibraryItem, Fingerprint>> =
         withContext(Dispatchers.Default) {
             FingerprintStore(context).use { store ->
                 val known = runCatching { store.load() }.getOrDefault(emptyMap())
+                onUnread(items.count { known[FingerprintStore.key(it)]?.rough != false }.toFloat() / items.size.coerceAtLeast(1))
                 val done = AtomicInteger()
                 parallel(items, PICTURES_AT_ONCE) { item ->
                     val print = known[FingerprintStore.key(item)]?.takeIf { !it.rough }
@@ -236,35 +253,38 @@ object SimilarFinder {
         }
 
     /** The roughly read entries that may look like another one. The limits are wide, so that none are missed. */
-    private suspend fun maybeSimilar(entries: List<Entry>): List<Entry> {
+    private suspend fun maybeSimilar(entries: List<Entry>, onProgress: (Float) -> Unit): List<Entry> {
         fun check(a: Entry, b: Entry, same: (Fingerprint.Frame, Fingerprint.Frame) -> Boolean) {
             if (a.settled && b.settled || !sameShape(a, b) || !same(a.print.middle, b.print.middle)) return
             a.settled = true
             b.settled = true
         }
         val (videos, pictures) = entries.filter { !it.item.isGif }.partition { it.moves }
-        pairsWithin(videos, MAX_DURATION_DIFFERENCE.toDouble(), { it.print.durationMs.toDouble() }) { a, b ->
+        val videoShare = videos.size.toFloat() / (videos.size + pictures.size).coerceAtLeast(1)
+        pairsWithin(videos, MAX_DURATION_DIFFERENCE.toDouble(), { it.print.durationMs.toDouble() }, { onProgress(videoShare * it) }) { a, b ->
             check(a, b) { p, q -> min(p.contrast, q.contrast) < MIN_CONTRAST || correlation(p, q) >= MIN_CORRELATION }
         }
-        pairsWithin(pictures, ROUGH_MEAN, { it.print.middle.mean }) { a, b -> check(a, b) { p, q -> closeLuma(p, q, ROUGH_MEAN) } }
+        pairsWithin(pictures, ROUGH_MEAN, { it.print.middle.mean }, { onProgress(videoShare + (1 - videoShare) * it) }) { a, b -> check(a, b) { p, q -> closeLuma(p, q, ROUGH_MEAN) } }
         return entries.filter { it.print.rough && it.settled }
     }
 
     /** Which entries look the same at first sight. */
-    private suspend fun candidates(entries: List<Entry>): Map<Entry, Set<Entry>> {
+    private suspend fun candidates(entries: List<Entry>, onProgress: (Float) -> Unit): Map<Entry, Set<Entry>> {
         val matches = HashMap<Entry, MutableSet<Entry>>()
         fun match(a: Entry, b: Entry) {
             matches.getOrPut(a) { HashSet() }.add(b)
             matches.getOrPut(b) { HashSet() }.add(a)
         }
         val (moving, still) = entries.partition { it.moves }
+        val movingShare = moving.size.toFloat() / entries.size.coerceAtLeast(1)
         for (type in moving.groupBy { it.item.isGif }.values) {
             pairsWithin(type, MAX_DURATION_DIFFERENCE.toDouble(), { it.print.durationMs.toDouble() }) { a, b ->
                 if (sameShape(a, b) && sameMoments(a.print, b.print)) match(a, b)
             }
         }
         // The average brightness can't differ by more than the average difference does.
-        pairsWithin(still.filter { it.print.frames[0].contrast >= MIN_CONTRAST }, MAX_MEAN, { it.print.frames[0].mean }) { a, b ->
+        onProgress(movingShare)
+        pairsWithin(still.filter { it.print.frames[0].contrast >= MIN_CONTRAST }, MAX_MEAN, { it.print.frames[0].mean }, { onProgress(movingShare + (1 - movingShare) * it) }) { a, b ->
             if (sameShape(a, b) && sameLook(a.print.frames[0], b.print.frames[0])) match(a, b)
         }
         return matches
@@ -312,10 +332,17 @@ object SimilarFinder {
     }
 
     /** Calls [f] for each pair of [entries] whose [value]s are at most [range] apart. */
-    private suspend fun pairsWithin(entries: List<Entry>, range: Double, value: (Entry) -> Double, f: (Entry, Entry) -> Unit) {
+    private suspend fun pairsWithin(
+        entries: List<Entry>,
+        range: Double,
+        value: (Entry) -> Double,
+        onProgress: (Float) -> Unit = {},
+        f: (Entry, Entry) -> Unit,
+    ) {
         val sorted = entries.sortedBy(value)
         for (i in sorted.indices) {
             coroutineContext.ensureActive()
+            if (i % 64 == 0) onProgress(i.toFloat() / sorted.size)
             val limit = value(sorted[i]) + range
             var j = i + 1
             while (j < sorted.size && value(sorted[j]) <= limit) f(sorted[i], sorted[j++])

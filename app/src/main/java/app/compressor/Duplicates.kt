@@ -270,10 +270,10 @@ class DuplicatesViewModel(app: Application) : AndroidViewModel(app) {
     /** Scans again if files were saved, changed or deleted since, unless a search is still under way. */
     fun scanIfIdle() { if (searching == null) search(exactToo = true, force = false) }
 
-    /** Starts the open tab's search again after it was stopped. */
-    fun resume() = open(tab)
+    /** Starts the open tab's search again after it was canceled. */
+    fun resume() { if (tab == DuplicatesTab.EXACT) scan() else open(tab) }
 
-    /** Stops the search, from its notification. What is left is looked for the next time its tab is opened. */
+    /** Stops the search. What is left is looked for the next time its tab is opened. */
     fun cancelSearch() { job?.cancel() }
 
     init {

@@ -71,11 +71,13 @@ import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -294,7 +296,14 @@ fun DuplicatesScreen(vm: DuplicatesViewModel, imageLoader: ImageLoader, onBack: 
                                 )
                             }
                             IconButton(onClick = { showIgnored = true }) { Icon(Icons.Filled.FolderOff, "Ignored folders") }
-                            IconButton(onClick = { vm.scan() }, enabled = allowed && !vm.scanning) { Icon(Icons.Filled.Refresh, "Scan again") }
+                            // While scanning, a stop button inside a spinner.
+                            if (vm.searchingFor != null) IconButton(onClick = { vm.cancelSearch() }) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
+                                    Icon(Icons.Filled.Stop, "Cancel scan", Modifier.size(18.dp))
+                                }
+                            }
+                            else IconButton(onClick = { vm.scan() }, enabled = allowed) { Icon(Icons.Filled.Refresh, "Scan again") }
                         }
                     }
                     // Not below the tabs, where it looks like part of the line under the open one.
@@ -435,8 +444,8 @@ private fun TabPage(
                 Spacer(Modifier.height(16.dp))
                 Button(onClick = askAccess) { Text("Allow access") }
             }
-            // Stopped from its notification.
-            groups == null && vm.searchingFor == null && dismissible -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            // Canceled.
+            groups == null && vm.searchingFor == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("Scan canceled")
                     TextButton(onClick = { vm.resume() }) { Text("Start scan") }
