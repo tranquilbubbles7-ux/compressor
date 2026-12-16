@@ -47,6 +47,26 @@ object GalleryPicker {
         return Intent(base).setClassName(chosen.packageName, chosen.name)
     }
 
+    /** What can be picked from the files view: every format the app compresses. */
+    private val FILE_TYPES = arrayOf("image/jpeg", "image/png", "image/webp", "image/heic", "image/gif", "video/mp4", "video/*")
+
+    /**
+     * Android's files view, for files the in-app gallery doesn't list. It also lists the gallery apps
+     * (under "Browse files in other apps"), which hand what is picked there back here.
+     */
+    fun filesIntent(context: Context, video: Boolean): Intent {
+        // Sent to the files app itself: newer Android versions otherwise show the photo picker for photos and videos.
+        val files = context.packageManager.queryIntentActivities(
+            Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PackageManager.MATCH_SYSTEM_ONLY,
+        ).firstOrNull()?.activityInfo?.packageName
+        return Intent(Intent.ACTION_GET_CONTENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(if (video) "video/*" else "image/*")
+            .putExtra(Intent.EXTRA_MIME_TYPES, FILE_TYPES)
+            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            .apply { if (files != null) setPackage(files) }
+    }
+
     /** Takes a ready-made intent and returns every uri the gallery handed back (one or many). */
     class Contract : ActivityResultContract<Intent, List<Uri>>() {
         override fun createIntent(context: Context, input: Intent) = input

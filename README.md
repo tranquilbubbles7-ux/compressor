@@ -15,7 +15,7 @@ installing it updates the app in place and keeps your saved total and settings.
 
 ## Using it
 
-- **Images / Videos / Files** pick many items at once. You can also *Share* photos/videos to Compressor from your gallery.
+- **Images / Videos** pick many items at once. The folder icon at the top opens the files view, which also lists your gallery apps. You can also *Share* photos/videos to Compressor from your gallery.
 - **Compress** runs the batch. The **Saving** setting decides what happens next: choose per file
   (default), replace the original in place, or keep it and save a copy to `Pictures/Compressor` / `Movies/Compressor`.
 - Replacing backs up the original first. If the app is stopped partway, it offers to restore the original at the next launch.

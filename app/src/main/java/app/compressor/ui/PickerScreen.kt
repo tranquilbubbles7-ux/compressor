@@ -38,7 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Abc
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -127,7 +127,7 @@ fun PickerScreen(
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
-    // The phone's own gallery app (or the system picker) is still available from the header.
+    // Android's files view is available from the header, with the phone's own gallery app in its side menu.
     val pickGallery = rememberLauncherForActivityResult(GalleryPicker.Contract()) { if (it.isNotEmpty()) onDone(it) }
     val pickVisual = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { if (it.isNotEmpty()) onDone(it) }
     val onUseGalleryApp = {
@@ -140,6 +140,13 @@ fun PickerScreen(
                     if (video) ActivityResultContracts.PickVisualMedia.VideoOnly else ActivityResultContracts.PickVisualMedia.ImageOnly
                 )
             )
+        }
+    }
+    val onBrowseFiles = {
+        try {
+            pickGallery.launch(GalleryPicker.filesIntent(context, video))
+        } catch (_: ActivityNotFoundException) {
+            onUseGalleryApp()
         }
     }
     var allowed by remember { mutableStateOf(Originals.hasReadPermission(context)) }
@@ -254,7 +261,7 @@ fun PickerScreen(
                         }
                     }
                 }
-                IconButton(onClick = onUseGalleryApp) { Icon(Icons.Filled.PhotoLibrary, "Open gallery app instead") }
+                IconButton(onClick = onBrowseFiles) { Icon(Icons.Filled.FolderOpen, "Browse files") }
             }
 
             if (!allowed) {
@@ -313,7 +320,7 @@ fun PickerScreen(
                     }
                     if (all.isEmpty()) {
                         Text(
-                            "Nothing here. For limited access, tap the gallery icon.",
+                            "Nothing here. For limited access, tap the folder icon.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(24.dp),
                         )

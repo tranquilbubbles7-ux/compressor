@@ -30,6 +30,11 @@
             <action android:name="android.intent.action.PICK" />
             <data android:mimeType="video/*" />
         </intent>
+        <!-- Finds Android's files app, which the folder icon in the gallery opens. -->
+        <intent>
+            <action android:name="android.intent.action.OPEN_DOCUMENT" />
+            <data android:mimeType="*/*" />
+        </intent>
     </queries>
 
     <application

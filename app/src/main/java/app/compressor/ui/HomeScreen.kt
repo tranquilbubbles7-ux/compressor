@@ -32,12 +32,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayCircle
@@ -104,7 +104,6 @@ import kotlin.math.roundToInt
 @Composable
 fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Long) -> Unit, onPick: (video: Boolean) -> Unit, onDuplicates: () -> Unit) {
     val context = LocalContext.current
-    val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { vm.add(it) }
 
     val scope = rememberCoroutineScope()
     // Android's own "Allow Compressor to modify these items?" prompt.
@@ -239,14 +238,6 @@ fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Lo
                                 .padding(horizontal = 10.dp, vertical = 2.dp),
                         )
                     }
-                },
-                actions = {
-                    FilledTonalButton(
-                        onClick = { pickFiles.launch(arrayOf("image/jpeg", "image/png", "image/webp", "image/heic", "image/gif", "video/mp4", "video/*")) },
-                        enabled = !vm.isRunning,
-                        contentPadding = PaddingValues(horizontal = 12.dp),
-                        modifier = Modifier.padding(end = 12.dp).height(36.dp),
-                    ) { Icon(Icons.Filled.FolderOpen, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Files", maxLines = 1, softWrap = false) }
                 },
             )
         },
@@ -409,7 +400,11 @@ private fun SettingsCard(
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (vm.saveMode != SaveMode.COPY && Originals.canOfferManageMedia && !canManageMedia) {
-                    TextButton(onClick = onManageMedia, contentPadding = PaddingValues(0.dp)) { Text("Stop asking each time") }
+                    FilledTonalButton(onClick = onManageMedia, contentPadding = PaddingValues(horizontal = 16.dp)) {
+                        Icon(Icons.Filled.TaskAlt, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Stop asking each time")
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
                 Text("IMAGES", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)

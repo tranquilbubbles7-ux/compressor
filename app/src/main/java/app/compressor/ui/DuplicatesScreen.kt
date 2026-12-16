@@ -440,13 +440,13 @@ private fun TabPage(
                     val other = vm.searchingFor.takeIf { it != null && it != DuplicatesTab.EXACT && it != tab }
                     Small(
                         when {
-                            other != null -> "Starts once the search for ${if (other == DuplicatesTab.SIMILAR) "similar files" else "repeated screenshots"} is done"
+                            other != null -> "Scan starts after ${if (other == DuplicatesTab.SIMILAR) "similar" else "screenshot"} scan is finished"
                             similar -> "Comparing photos and videos…"
                             screenshots -> "Comparing screenshots…"
                             else -> "Scanning…"
                         }
                     )
-                    if (dismissible) Small("You can leave the app meanwhile.")
+                    if (dismissible && other == null) Small("Keeps running in the background")
                 }
             }
             groups.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -595,8 +595,7 @@ private fun GroupCard(
     }
 }
 
-private const val REPEATED_HINT = "Screenshots of the same screen taken again and again, such as ones your phone takes of the lock screen by itself. " +
-    "Only the clock or a notification differs. Nothing is selected until you choose."
+private const val REPEATED_HINT = "Screenshots of the same screen, like lock screen shots your phone takes on its own."
 
 /** Thumbnails of the group's screenshots spread over when they were taken, so it is clear at a glance what they all show. */
 private const val SAMPLES = 4
