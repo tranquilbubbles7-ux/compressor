@@ -32,6 +32,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.ContentCopy
@@ -102,7 +103,7 @@ import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Long) -> Unit, onPick: (video: Boolean) -> Unit, onDuplicates: () -> Unit) {
+fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Long) -> Unit, onPick: (video: Boolean) -> Unit, onDuplicates: () -> Unit, onTrash: () -> Unit) {
     val context = LocalContext.current
 
     val scope = rememberCoroutineScope()
@@ -237,6 +238,12 @@ fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Lo
                                 .clickable { confirmReset = true }
                                 .padding(horizontal = 10.dp, vertical = 2.dp),
                         )
+                    }
+                },
+                actions = {
+                    // Android's trash, which needs Android 11.
+                    if (android.os.Build.VERSION.SDK_INT >= 30) IconButton(onClick = onTrash, modifier = Modifier.padding(end = 4.dp)) {
+                        Icon(Icons.Outlined.Delete, "Trash")
                     }
                 },
             )

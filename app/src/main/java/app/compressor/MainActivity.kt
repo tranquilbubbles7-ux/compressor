@@ -34,6 +34,7 @@ import app.compressor.ui.CompareScreen
 import app.compressor.ui.DuplicatesScreen
 import app.compressor.ui.HomeScreen
 import app.compressor.ui.PickerScreen
+import app.compressor.ui.TrashScreen
 
 class MainActivity : ComponentActivity() {
 
@@ -42,6 +43,8 @@ class MainActivity : ComponentActivity() {
     private val duplicates: DuplicatesViewModel by lazy {
         ViewModelProvider(application as CompressorApp, ViewModelProvider.AndroidViewModelFactory.getInstance(application))[DuplicatesViewModel::class.java]
     }
+
+    private val trash: TrashViewModel by viewModels()
 
     /** Counts shares received while the app was already open. */
     private var shares by mutableIntStateOf(0)
@@ -75,12 +78,13 @@ class MainActivity : ComponentActivity() {
                 // null = closed, true = picking videos, false = picking photos.
                 var picking by rememberSaveable { mutableStateOf<Boolean?>(null) }
                 var showDuplicates by rememberSaveable { mutableStateOf(false) }
+                var showTrash by rememberSaveable { mutableStateOf(false) }
                 // Files shared while another screen is open: go to the list they were added to.
                 LaunchedEffect(shares) {
-                    if (shares > 0) { compareId = null; picking = null; showDuplicates = false }
+                    if (shares > 0) { compareId = null; picking = null; showDuplicates = false; showTrash = false }
                 }
                 LaunchedEffect(openDuplicates) {
-                    if (openDuplicates > 0) { compareId = null; picking = null; showDuplicates = true }
+                    if (openDuplicates > 0) { compareId = null; picking = null; showTrash = false; showDuplicates = true }
                 }
                 val running = vm.isRunning
                 LaunchedEffect(running) {
@@ -92,17 +96,20 @@ class MainActivity : ComponentActivity() {
                 val entry = compareId?.let { id -> vm.find(id) }
                 val pickVideo = picking
                 // The main screen fades out with its button still reacting to the tap, instead of being cut off.
+                // 0: the main screen (or one opened from it in place), 1: duplicates, 2: trash.
                 AnimatedContent(
-                    showDuplicates,
+                    if (showDuplicates) 1 else if (showTrash) 2 else 0,
                     transitionSpec = {
-                        val side = if (targetState) 1 else -1
+                        val side = if (targetState > initialState) 1 else -1
                         (fadeIn(tween(220, delayMillis = 60)) + slideInHorizontally(tween(280)) { side * it / 10 }) togetherWith
                             (fadeOut(tween(120)) + slideOutHorizontally(tween(280)) { -side * it / 10 })
                     },
                     label = "duplicates",
-                ) { inDuplicates ->
-                    if (inDuplicates && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                ) { screen ->
+                    if (screen == 1 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         DuplicatesScreen(duplicates, remember { imageLoader }, onBack = { showDuplicates = false })
+                    } else if (screen == 2 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        TrashScreen(trash, remember { imageLoader }, onBack = { showTrash = false })
                     } else if (pickVideo != null) {
                         PickerScreen(
                             video = pickVideo,
@@ -114,7 +121,7 @@ class MainActivity : ComponentActivity() {
                         BackHandler { compareId = null }
                         CompareScreen(entry = entry, onBack = { compareId = null })
                     } else {
-                        HomeScreen(vm = vm, imageLoader = remember { imageLoader }, onCompare = { compareId = it }, onPick = { picking = it }, onDuplicates = { showDuplicates = true })
+                        HomeScreen(vm = vm, imageLoader = remember { imageLoader }, onCompare = { compareId = it }, onPick = { picking = it }, onDuplicates = { showDuplicates = true }, onTrash = { showTrash = true })
                     }
                 }
             }
