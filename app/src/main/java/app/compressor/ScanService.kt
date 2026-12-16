@@ -65,7 +65,7 @@ class ScanService : Service() {
             while (true) {
                 val s = ScanStatus.state.value ?: break
                 NotificationManagerCompat.from(this@ScanService).let { if (it.areNotificationsEnabled()) runCatching { it.notify(PROGRESS_ID, progress(s)) } }
-                delay(1000)
+                delay(500) // Android drops a notification's updates beyond a few a second
             }
             stop()
         }

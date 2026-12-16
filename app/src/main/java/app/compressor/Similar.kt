@@ -480,15 +480,35 @@ object SimilarFinder {
 }
 
 /**
- * Remembers fingerprints between launches, so only new files have to be opened. Kept in the cache, which the user and
- * Android may clear at any time, even during a scan: then they are made again, so failing to read or save one is fine.
+ * Where scan results are kept: with the app's own data, which Android doesn't clear by itself. They used to be in the
+ * cache, which Android and phone cleaners empty whenever they like (first for apps with a big cache), so they are
+ * moved from there, whole, the first time.
+ */
+internal fun scanDatabase(context: Context, name: String): File {
+    val file = File(context.noBackupFilesDir, name)
+    val parts = listOf("", "-wal", "-shm", "-journal").map { File(context.cacheDir, name + it) }.filter { it.exists() }
+    if (parts.isEmpty()) return file
+    // Copied rather than moved: a moved file would keep the mark that makes Android count it as cache.
+    val copied = file.exists() || runCatching {
+        for (old in parts) {
+            val tmp = File(context.noBackupFilesDir, old.name + ".tmp")
+            old.copyTo(tmp, overwrite = true)
+            check(tmp.renameTo(File(context.noBackupFilesDir, old.name)))
+        }
+    }.isSuccess
+    if (copied) parts.forEach { it.delete() }
+    return File(context.noBackupFilesDir, name).takeIf { copied } ?: File(context.cacheDir, name)
+}
+
+/**
+ * Remembers fingerprints between launches, so only new files have to be opened. Failing to read or save one is fine:
+ * it is made again.
  */
 private class FingerprintStore(context: Context) :
-    SQLiteOpenHelper(context, File(context.cacheDir, "fingerprints.db").path, null, 5) {
+    SQLiteOpenHelper(context, scanDatabase(context, "fingerprints.db").path, null, 5) {
 
     init {
         setWriteAheadLoggingEnabled(true)
-        SQLiteDatabase.deleteDatabase(File(context.noBackupFilesDir, "fingerprints.db")) // where it was at first
     }
 
     override fun onCreate(db: SQLiteDatabase) = db.execSQL("CREATE TABLE prints (id INTEGER PRIMARY KEY, size INTEGER, modified INTEGER, print BLOB NOT NULL, fine BLOB, rough INTEGER NOT NULL DEFAULT 0)")
@@ -572,6 +592,7 @@ private class FingerprintStore(context: Context) :
 
     /** Forgets files that were deleted or changed. */
     fun keepOnly(items: List<LibraryItem>) {
+        if (items.isEmpty()) return // the library couldn't be read, rather than every file being gone
         val keys = items.mapTo(HashSet(), ::key)
         val gone = readableDatabase.rawQuery("SELECT id, size, modified FROM prints", null).use { c ->
             buildList { while (c.moveToNext()) Key(c.getLong(0), c.getLong(1), c.getLong(2)).let { if (it !in keys) add(it.id) } }

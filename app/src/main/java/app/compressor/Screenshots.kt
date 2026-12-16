@@ -21,7 +21,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.coroutineContext
 
@@ -129,11 +128,8 @@ object RepeatedScreenshots {
     }
 }
 
-/**
- * Remembers which screenshots say charging was stopped, so each is only read once. Kept in the cache like the
- * fingerprints: if Android clears it, the screenshots are read again.
- */
-private class TextStore(context: Context) : SQLiteOpenHelper(context, File(context.cacheDir, "lockscreen.db").path, null, 1) {
+/** Remembers which screenshots say charging was stopped, so each is only read once. Kept with the fingerprints. */
+private class TextStore(context: Context) : SQLiteOpenHelper(context, scanDatabase(context, "lockscreen.db").path, null, 1) {
     override fun onCreate(db: SQLiteDatabase) =
         db.execSQL("CREATE TABLE seen (id INTEGER PRIMARY KEY, size INTEGER, modified INTEGER, charging INTEGER NOT NULL)")
 
@@ -158,6 +154,7 @@ private class TextStore(context: Context) : SQLiteOpenHelper(context, File(conte
 
     /** Forgets files that were deleted or changed. */
     fun keepOnly(items: List<LibraryItem>) {
+        if (items.isEmpty()) return // the library couldn't be read, rather than every screenshot being gone
         val keys = items.mapTo(HashSet(), ::key)
         val gone = readableDatabase.rawQuery("SELECT id, size, modified FROM seen", null).use { c ->
             buildList { while (c.moveToNext()) Key(c.getLong(0), c.getLong(1), c.getLong(2)).let { if (it !in keys) add(it.id) } }

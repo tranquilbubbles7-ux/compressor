@@ -109,8 +109,11 @@ class DuplicatesViewModel(app: Application) : AndroidViewModel(app) {
     /** Every photo and video on the phone, newest first (the order galleries show them in). */
     var library by mutableStateOf<List<LibraryItem>>(emptyList())
         private set
-    var tab by mutableStateOf(DuplicatesTab.EXACT)
-        private set
+    private var tabState by mutableStateOf(DuplicatesTab.EXACT)
+    /** The open tab; how full the bar is depends on it, so the notification hears of it too. */
+    var tab: DuplicatesTab
+        get() = tabState
+        private set(v) { tabState = v; report() }
     private var exact by mutableStateOf<List<DuplicateGroup>?>(null)
     private var similar by mutableStateOf<List<DuplicateGroup>?>(null)
     private var repeated by mutableStateOf<List<DuplicateGroup>?>(null)
@@ -146,7 +149,7 @@ class DuplicatesViewModel(app: Application) : AndroidViewModel(app) {
         set(v) { searchedState = v; report() }
 
     /** Tells the notification shown while searching in the background how far the search is; also ends it. */
-    private fun report() { ScanStatus.state.value = searching?.let { ScanStatus.State(it, searched) } }
+    private fun report() { ScanStatus.state.value = searching?.let { ScanStatus.State(it, progress) } }
     /** Whether the search for similar files comes after one for exact copies, which then fills the start of its bar. */
     private var afterExact = false
     /** How far the search is; looking for similar files goes on while the other tab is open. Full once it is done. */
@@ -300,6 +303,8 @@ class DuplicatesViewModel(app: Application) : AndroidViewModel(app) {
                 val loaded = if (exactToo) withContext(Dispatchers.IO) { MediaLibrary.loadAll(ctx) } else null
                 // Nothing to look for again if no file was saved, changed or deleted since the last scan.
                 if (loaded != null && (force || !exactDone || signature(loaded) != scanned)) {
+                    // The bar of the tabs after the first counts this search too, so the notification shows it as well.
+                    if (tab != DuplicatesTab.EXACT) ScanService.start(ctx)
                     exactDone = false
                     outdated += LATER
                     library = loaded
