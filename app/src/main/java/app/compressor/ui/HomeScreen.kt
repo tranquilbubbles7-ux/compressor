@@ -252,8 +252,12 @@ fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Lo
                 actions = {
                     // Both go through Android's trash, which needs Android 11.
                     if (android.os.Build.VERSION.SDK_INT >= 30) {
-                        IconButton(onClick = onDuplicates, enabled = !vm.isRunning) { Icon(Icons.Filled.ContentCopy, "Find duplicates") }
-                        IconButton(onClick = onTrash, modifier = Modifier.padding(end = 4.dp)) { Icon(Icons.Outlined.Delete, "Trash") }
+                        IconButton(onClick = onTrash) { Icon(Icons.Outlined.Delete, "Trash") }
+                        FilledTonalButton(
+                            onClick = onDuplicates, enabled = !vm.isRunning,
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            modifier = Modifier.padding(end = 12.dp).height(36.dp),
+                        ) { Icon(Icons.Filled.ContentCopy, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Find duplicates", maxLines = 1, softWrap = false) }
                     }
                 },
             )
