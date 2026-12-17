@@ -100,6 +100,7 @@ import kotlinx.coroutines.delay
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import app.compressor.GalleryPicker
+import app.compressor.PickKind
 import app.compressor.LibraryItem
 import app.compressor.MediaLibrary
 import app.compressor.Originals
@@ -120,7 +121,7 @@ private enum class PickerSort(val label: String) { NEWEST("Newest first"), OLDES
  */
 @Composable
 fun PickerScreen(
-    video: Boolean,
+    kind: PickKind,
     imageLoader: ImageLoader,
     onDone: (List<Uri>) -> Unit,
     onCancel: () -> Unit,
@@ -131,20 +132,24 @@ fun PickerScreen(
     val pickGallery = rememberLauncherForActivityResult(GalleryPicker.Contract()) { if (it.isNotEmpty()) onDone(it) }
     val pickVisual = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { if (it.isNotEmpty()) onDone(it) }
     val onUseGalleryApp = {
-        val intent = GalleryPicker.intent(context, video)
+        val intent = GalleryPicker.intent(context, kind)
         try {
             if (intent != null) pickGallery.launch(intent) else throw ActivityNotFoundException()
         } catch (_: ActivityNotFoundException) {
             pickVisual.launch(
                 PickVisualMediaRequest(
-                    if (video) ActivityResultContracts.PickVisualMedia.VideoOnly else ActivityResultContracts.PickVisualMedia.ImageOnly
+                    when (kind) {
+                        PickKind.VIDEOS -> ActivityResultContracts.PickVisualMedia.VideoOnly
+                        PickKind.GIFS -> ActivityResultContracts.PickVisualMedia.SingleMimeType("image/gif")
+                        PickKind.PHOTOS -> ActivityResultContracts.PickVisualMedia.ImageOnly
+                    }
                 )
             )
         }
     }
     val onBrowseFiles = {
         try {
-            pickGallery.launch(GalleryPicker.filesIntent(context, video))
+            pickGallery.launch(GalleryPicker.filesIntent(context, kind))
         } catch (_: ActivityNotFoundException) {
             onUseGalleryApp()
         }
@@ -159,7 +164,7 @@ fun PickerScreen(
 
     var items by remember { mutableStateOf<List<LibraryItem>?>(null) }
     LaunchedEffect(allowed) {
-        if (allowed) items = withContext(Dispatchers.IO) { MediaLibrary.load(context, video) }
+        if (allowed) items = withContext(Dispatchers.IO) { MediaLibrary.load(context, kind) }
     }
     // Album order: the usual one, or largest total size first. Remembered between visits.
     val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
@@ -214,7 +219,7 @@ fun PickerScreen(
     BackHandler(onBack = goBack)
     val folderName = when (folderId) {
         null -> null
-        ALL -> folderName(ALL, video)
+        ALL -> folderName(ALL, kind)
         else -> folders.firstOrNull { it.id == folderId }?.name ?: "Album"
     }
 
@@ -229,7 +234,7 @@ fun PickerScreen(
                     SearchField(itemQuery, { itemQuery = it }, "Search in ${folderName ?: "album"}", focusSearch, { focusSearch = false }, Modifier.weight(1f))
                 } else {
                     Text(
-                        folderName ?: if (video) "Select videos" else "Select photos",
+                        folderName ?: kind.title,
                         style = MaterialTheme.typography.titleMedium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -303,7 +308,7 @@ fun PickerScreen(
                     ) {
                         if (all.isNotEmpty() && q.isEmpty()) item(key = ALL) {
                             FolderTile(
-                                name = folderName(ALL, video),
+                                name = folderName(ALL, kind),
                                 count = all.size, totalSize = all.sumOf { it.size }, cover = all.first().uri,
                                 selectedCount = selectedSet.size, imageLoader = imageLoader,
                             ) { openFolder(ALL) }
@@ -450,7 +455,7 @@ internal fun SearchField(
     if (value.text.isNotEmpty()) IconButton(onClick = { onChange(TextFieldValue()); focus.requestFocus() }) { Icon(Icons.Filled.Close, "Clear search") }
 }
 
-private fun folderName(id: String, video: Boolean) = if (id == ALL) (if (video) "All videos" else "All photos") else id
+private fun folderName(id: String, kind: PickKind) = if (id == ALL) kind.all else id
 
 /** An album: rounded square cover (its newest item) with its total size on it, then name and item count; plus how many are selected. */
 @Composable

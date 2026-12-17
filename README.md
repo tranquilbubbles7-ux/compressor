@@ -15,7 +15,7 @@ installing it updates the app in place and keeps your saved total and settings.
 
 ## Using it
 
-- **Images / Videos** pick many items at once. The folder icon at the top opens the files view, which also lists your gallery apps. You can also *Share* photos/videos to Compressor from your gallery.
+- **Images / Videos / GIFs** pick many items at once. The folder icon at the top opens the files view, which also lists your gallery apps. You can also *Share* photos/videos to Compressor from your gallery.
 - **Compress** runs the batch. The **Saving** setting decides what happens next: choose per file
   (default), replace the original in place, or keep it and save a copy to `Pictures/Compressor` / `Movies/Compressor`.
 - Replacing backs up the original first. If the app is stopped partway, it offers to restore the original at the next launch.
@@ -24,7 +24,7 @@ installing it updates the app in place and keeps your saved total and settings.
 - Tap a finished item to **compare**: Slider (drag the line) or Side by side. Pinch to zoom, drag to pan,
   double-tap to zoom in/out. Zoom stays synced between the two sides. Videos play in sync, with 0.5×/0.25× speed.
 - Each item shows MB saved and % reduced; the top card shows the all-time total (persisted, resettable).
-- **Find duplicates** lists exact copies and, in the **Similar** tab, the same photo or video saved in other sizes or
+- **Find duplicates** (the copy icon at the top) lists exact copies and, in the **Similar** tab, the same photo or video saved in other sizes or
   qualities. Nothing is selected for you, *See in folder* shows what is around a file, and deleted files go to the trash.
 - The **Lock screen** tab finds the lock screen screenshots some phones take by themselves when charging stops to
   protect the battery, by reading the "Charging stopped to protect battery" line on them. *Select all* ticks them all,

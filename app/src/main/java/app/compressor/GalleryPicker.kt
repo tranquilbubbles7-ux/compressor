@@ -29,10 +29,11 @@ object GalleryPicker {
         "com.google.android.apps.photos",
     )
 
-    fun intent(context: Context, video: Boolean): Intent? {
+    fun intent(context: Context, kind: PickKind): Intent? {
+        val video = kind == PickKind.VIDEOS
         val collection = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         val base = Intent(Intent.ACTION_PICK)
-            .setDataAndType(collection, if (video) "video/*" else "image/*")
+            .setDataAndType(collection, if (video) "video/*" else if (kind == PickKind.GIFS) "image/gif" else "image/*")
             .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         val pm = context.packageManager
         val galleries: List<ActivityInfo> = pm.queryIntentActivities(base, PackageManager.MATCH_DEFAULT_ONLY)
@@ -54,15 +55,15 @@ object GalleryPicker {
      * Android's files view, for files the in-app gallery doesn't list. It also lists the gallery apps
      * (under "Browse files in other apps"), which hand what is picked there back here.
      */
-    fun filesIntent(context: Context, video: Boolean): Intent {
+    fun filesIntent(context: Context, kind: PickKind): Intent {
         // Sent to the files app itself: newer Android versions otherwise show the photo picker for photos and videos.
         val files = context.packageManager.queryIntentActivities(
             Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PackageManager.MATCH_SYSTEM_ONLY,
         ).firstOrNull()?.activityInfo?.packageName
         return Intent(Intent.ACTION_GET_CONTENT)
             .addCategory(Intent.CATEGORY_OPENABLE)
-            .setType(if (video) "video/*" else "image/*")
-            .putExtra(Intent.EXTRA_MIME_TYPES, FILE_TYPES)
+            .setType(when (kind) { PickKind.VIDEOS -> "video/*"; PickKind.GIFS -> "image/gif"; PickKind.PHOTOS -> "image/*" })
+            .putExtra(Intent.EXTRA_MIME_TYPES, if (kind == PickKind.GIFS) arrayOf("image/gif") else FILE_TYPES)
             .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             .apply { if (files != null) setPackage(files) }
     }

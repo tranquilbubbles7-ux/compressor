@@ -75,8 +75,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             AppTheme {
                 var compareId by rememberSaveable { mutableStateOf<Long?>(null) }
-                // null = closed, true = picking videos, false = picking photos.
-                var picking by rememberSaveable { mutableStateOf<Boolean?>(null) }
+                // What the picker is open for; null when closed.
+                var picking by rememberSaveable { mutableStateOf<PickKind?>(null) }
                 var showDuplicates by rememberSaveable { mutableStateOf(false) }
                 var showTrash by rememberSaveable { mutableStateOf(false) }
                 // Files shared while another screen is open: go to the list they were added to.
@@ -94,7 +94,7 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val entry = compareId?.let { id -> vm.find(id) }
-                val pickVideo = picking
+                val pickKind = picking
                 // The main screen fades out with its button still reacting to the tap, instead of being cut off.
                 // 0: the main screen (or one opened from it in place), 1: duplicates, 2: trash.
                 AnimatedContent(
@@ -110,9 +110,9 @@ class MainActivity : ComponentActivity() {
                         DuplicatesScreen(duplicates, remember { imageLoader }, onBack = { showDuplicates = false })
                     } else if (screen == 2 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         TrashScreen(trash, remember { imageLoader }, onBack = { showTrash = false })
-                    } else if (pickVideo != null) {
+                    } else if (pickKind != null) {
                         PickerScreen(
-                            video = pickVideo,
+                            kind = pickKind,
                             imageLoader = remember { imageLoader },
                             onDone = { vm.add(it); picking = null },
                             onCancel = { picking = null },

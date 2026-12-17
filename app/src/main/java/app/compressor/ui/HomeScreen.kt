@@ -32,6 +32,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Gif
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material.icons.filled.Compare
@@ -74,6 +75,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -91,6 +95,7 @@ import app.compressor.SaveMode
 import app.compressor.UpdateChecker
 import app.compressor.UpdateInstaller
 import app.compressor.GifOutput
+import app.compressor.PickKind
 import app.compressor.ImageFormat
 import app.compressor.ItemStatus
 import app.compressor.MediaEntry
@@ -104,7 +109,7 @@ import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Long) -> Unit, onPick: (video: Boolean) -> Unit, onDuplicates: () -> Unit, onTrash: () -> Unit) {
+fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Long) -> Unit, onPick: (PickKind) -> Unit, onDuplicates: () -> Unit, onTrash: () -> Unit) {
     val context = LocalContext.current
 
     val scope = rememberCoroutineScope()
@@ -242,9 +247,10 @@ fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Lo
                     }
                 },
                 actions = {
-                    // Android's trash, which needs Android 11.
-                    if (android.os.Build.VERSION.SDK_INT >= 30) IconButton(onClick = onTrash, modifier = Modifier.padding(end = 4.dp)) {
-                        Icon(Icons.Outlined.Delete, "Trash")
+                    // Both go through Android's trash, which needs Android 11.
+                    if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        IconButton(onClick = onDuplicates, enabled = !vm.isRunning) { Icon(Icons.Filled.ContentCopy, "Find duplicates") }
+                        IconButton(onClick = onTrash, modifier = Modifier.padding(end = 4.dp)) { Icon(Icons.Outlined.Delete, "Trash") }
                     }
                 },
             )
@@ -273,18 +279,17 @@ fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Lo
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     FilledTonalButton(
-                        onClick = { onPick(false) },
+                        onClick = { onPick(PickKind.PHOTOS) },
                         modifier = Modifier.weight(1f), enabled = !vm.isRunning, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     ) { Icon(Icons.Filled.Image, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Images", maxLines = 1, softWrap = false) }
                     FilledTonalButton(
-                        onClick = { onPick(true) },
+                        onClick = { onPick(PickKind.VIDEOS) },
                         modifier = Modifier.weight(1f), enabled = !vm.isRunning, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     ) { Icon(Icons.Filled.Movie, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Videos", maxLines = 1, softWrap = false) }
-                    // Takes the width its longer label needs; the other two share the rest.
-                    // Deleting duplicates goes through Android's trash, which needs Android 11.
-                    if (android.os.Build.VERSION.SDK_INT >= 30) FilledTonalButton(
-                        onClick = onDuplicates, enabled = !vm.isRunning, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                    ) { Icon(Icons.Filled.ContentCopy, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Find duplicates", maxLines = 1, softWrap = false) }
+                    FilledTonalButton(
+                        onClick = { onPick(PickKind.GIFS) },
+                        modifier = Modifier.weight(1f), enabled = !vm.isRunning, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    ) { Icon(Icons.Filled.Gif, null, Modifier.size(22.dp)); Spacer(Modifier.width(4.dp)); Text("GIFs", maxLines = 1, softWrap = false) }
                 }
             }
             // The key keeps the card open and in place when the update banner appears above it.
@@ -502,21 +507,26 @@ private fun SettingsCard(
                 OptionRow(GifOutput.entries, enabled = !vm.isRunning, selected = { o -> g.output == o }, label = { o -> o.label }) { o ->
                     vm.gifSettings = g.copy(output = o)
                 }
+                // Always two lines, so switching doesn't change the height and move the list.
                 Text(
                     when (g.output) {
                         GifOutput.GIF -> "Keeps the GIF format."
-                        GifOutput.WEBP -> "Animated WebP: much smaller, still loops. Uses the image quality."
-                        GifOutput.MP4 -> "Smallest. Plays as a video instead of looping. Uses the video quality and codec."
+                        GifOutput.WEBP -> "Smaller than GIFs and still loops. Uses image quality setting."
+                        GifOutput.MP4 -> "Smallest file size. Uses video quality and codec settings."
                     },
+                    minLines = 2,
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text("Max width", style = MaterialTheme.typography.bodyMedium)
                 OptionRow(listOf(0, 640, 480, 320), enabled = !vm.isRunning, selected = { w -> g.maxWidth == w }, label = { w -> if (w == 0) "Original" else "$w px" }) { w ->
                     vm.gifSettings = g.copy(maxWidth = w)
                 }
-                if (g.output == GifOutput.GIF) {
-                    Text("Colors", style = MaterialTheme.typography.bodyMedium)
-                    OptionRow(listOf(256, 128, 64, 32), enabled = !vm.isRunning, selected = { c -> g.colors == c }, label = { c -> "$c" }) { c ->
+                // Stays in place for WebP and MP4, faded: taking it away would change the height and move the list.
+                val gif = g.output == GifOutput.GIF
+                val colorsAlpha by animateFloatAsState(if (gif) 1f else 0.38f, tween(200), label = "colors")
+                Column(Modifier.alpha(colorsAlpha), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(if (gif) "Colors" else "Colors (GIF only)", style = MaterialTheme.typography.bodyMedium)
+                    OptionRow(listOf(256, 128, 64, 32), enabled = !vm.isRunning && gif, selected = { c -> g.colors == c }, label = { c -> "$c" }) { c ->
                         vm.gifSettings = g.copy(colors = c)
                     }
                 }

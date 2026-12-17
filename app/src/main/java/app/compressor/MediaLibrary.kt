@@ -5,6 +5,11 @@ import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
 
+/** What the in-app picker lists. */
+enum class PickKind(val title: String, val all: String) {
+    PHOTOS("Select photos", "All photos"), VIDEOS("Select videos", "All videos"), GIFS("Select GIFs", "All GIFs")
+}
+
 /** One photo or video on the phone, as listed by the in-app picker. */
 data class LibraryItem(
     val uri: Uri,
@@ -32,14 +37,13 @@ data class LibraryFolder(val id: String, val name: String, val count: Int, val t
 
 object MediaLibrary {
 
-    /** Photos, or videos plus GIFs (GIFs are listed with videos since they move). Newest first. */
-    fun load(context: Context, video: Boolean): List<LibraryItem> {
+    /** The photos (not GIFs), videos or GIFs, newest first. */
+    fun load(context: Context, kind: PickKind): List<LibraryItem> {
         val gif = "${MediaStore.MediaColumns.MIME_TYPE} = 'image/gif'"
-        val items = if (video) {
-            query(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, null) +
-                query(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false, gif)
-        } else {
-            query(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false, "NOT ($gif)")
+        val items = when (kind) {
+            PickKind.PHOTOS -> query(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false, "NOT ($gif)")
+            PickKind.VIDEOS -> query(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, null)
+            PickKind.GIFS -> query(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false, gif)
         }
         return items.sortedByDescending { it.date }
     }
