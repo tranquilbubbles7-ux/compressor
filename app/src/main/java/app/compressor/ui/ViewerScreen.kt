@@ -58,6 +58,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -212,26 +213,32 @@ private fun PhotoPage(uri: Uri, zoom: ZoomState, onTap: () -> Unit) {
 }
 
 /** Pinch zooms; one-finger drags pan only while zoomed, so the pager can swipe otherwise. Double-tap zooms. */
-private fun Modifier.viewerZoom(zoom: ZoomState, onTap: () -> Unit) = this
-    .onSizeChanged { zoom.size = it }
-    .pointerInput(zoom) {
-        awaitEachGesture {
-            awaitFirstDown(requireUnconsumed = false)
-            do {
-                val event = awaitPointerEvent()
-                val fingers = event.changes.count { it.pressed }
-                if (fingers >= 2 || zoom.scale > 1.01f) {
-                    val z = event.calculateZoom()
-                    val pan = event.calculatePan()
-                    if (z != 1f || pan != Offset.Zero) {
-                        zoom.transform(event.calculateCentroid(), pan, z)
-                        event.changes.forEach { if (it.positionChanged()) it.consume() }
+@Composable
+private fun Modifier.viewerZoom(zoom: ZoomState, onTap: () -> Unit): Modifier {
+    // The gesture code below starts once per page and would keep the first [onTap] it was given, with the values it
+    // saw then (such as whether the controls were showing): it always calls the latest one instead.
+    val tap by rememberUpdatedState(onTap)
+    return this
+        .onSizeChanged { zoom.size = it }
+        .pointerInput(zoom) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                do {
+                    val event = awaitPointerEvent()
+                    val fingers = event.changes.count { it.pressed }
+                    if (fingers >= 2 || zoom.scale > 1.01f) {
+                        val z = event.calculateZoom()
+                        val pan = event.calculatePan()
+                        if (z != 1f || pan != Offset.Zero) {
+                            zoom.transform(event.calculateCentroid(), pan, z)
+                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        }
                     }
-                }
-            } while (event.changes.any { it.pressed })
+                } while (event.changes.any { it.pressed })
+            }
         }
-    }
-    .pointerInput(zoom) { detectTapGestures(onTap = { onTap() }, onDoubleTap = { zoom.doubleTap(it) }) }
+        .pointerInput(zoom) { detectTapGestures(onTap = { tap() }, onDoubleTap = { zoom.doubleTap(it) }) }
+}
 
 /**
  * A GIF that plays like a video: play/pause, step one frame back or forward, and scrub through it on the seek
