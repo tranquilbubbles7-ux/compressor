@@ -500,6 +500,12 @@ internal fun scanDatabase(context: Context, name: String): File {
     return File(context.noBackupFilesDir, name).takeIf { copied } ?: File(context.cacheDir, name)
 }
 
+/** Every file of the saved scan results, where they are now and where earlier versions kept them. */
+internal fun scanDataFiles(context: Context): List<File> =
+    listOf("fingerprints.db", "lockscreen.db").flatMap { name ->
+        listOf(context.noBackupFilesDir, context.cacheDir).flatMap { dir -> listOf("", "-wal", "-shm", "-journal").map { File(dir, name + it) } }
+    }.filter { it.exists() }
+
 /**
  * Remembers fingerprints between launches, so only new files have to be opened. Failing to read or save one is fine:
  * it is made again.

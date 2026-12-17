@@ -64,18 +64,6 @@ object Originals {
         return context.contentResolver.openInputStream(uri) ?: throw IOException("Couldn't read the original")
     }
 
-    /** Like [openUnredacted], but can be read more than once. Blanking the GPS data also takes time. */
-    fun openFile(context: Context, uri: Uri): ParcelFileDescriptor {
-        if (canReadLocation(context)) {
-            try {
-                context.contentResolver.openFileDescriptor(MediaStore.setRequireOriginal(uri), "r")?.let { return it }
-            } catch (_: Exception) {
-                // Not allowed for this item: read it the normal way.
-            }
-        }
-        return context.contentResolver.openFileDescriptor(uri, "r") ?: throw IOException("Couldn't read the original")
-    }
-
     /** Finds the MediaStore row behind whatever uri a gallery, picker or file manager gave us. */
     fun lookup(context: Context, uri: Uri, name: String, size: Long, video: Boolean): OriginalInfo {
         val collection = if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI

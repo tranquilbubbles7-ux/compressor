@@ -16,6 +16,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -86,7 +87,9 @@ object DuplicateFinder {
             val digest = MessageDigest.getInstance("SHA-256")
             val buf = ByteArray(if (full) 256 * 1024 else QUICK_BYTES)
             var read = 0L
-            Originals.openUnredacted(context, item.uri).use { input ->
+            // Without the GPS data, which Android blanks the same way in every file, so copies still match. Reading it
+            // would count as using the location.
+            (context.contentResolver.openInputStream(item.uri) ?: return null).use { input ->
                 while (full || read < QUICK_BYTES) {
                     coroutineContext.ensureActive()
                     val n = input.read(buf, 0, if (full) buf.size else (QUICK_BYTES - read).toInt())
@@ -264,6 +267,28 @@ class DuplicatesViewModel(app: Application) : AndroidViewModel(app) {
         if (tab in outdated) {
             if (searching == null) search(exactToo = !exactDone)
             else ScanService.start(getApplication()) // asked for now, while the app is in front
+        }
+    }
+
+    /** Space the saved scan results take; null until measured. */
+    var scanDataBytes by mutableStateOf<Long?>(null)
+        private set
+
+    fun measureScanData() {
+        viewModelScope.launch { scanDataBytes = withContext(Dispatchers.IO) { scanDataFiles(getApplication()).sumOf { it.length() } } }
+    }
+
+    /** Deletes the saved scan results, after stopping a search that may be writing them. The next scans start over. */
+    fun clearScanData() {
+        viewModelScope.launch {
+            job?.cancelAndJoin()
+            withContext(Dispatchers.IO) { scanDataFiles(getApplication()).forEach { it.delete() } }
+            outdated += LATER
+            similar = null
+            repeated = null
+            refresh(sort = false)
+            scanDataBytes = 0
+            message = "Saved scan results cleared"
         }
     }
 

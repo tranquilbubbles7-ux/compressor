@@ -71,6 +71,7 @@ import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -175,14 +176,10 @@ fun DuplicatesScreen(vm: DuplicatesViewModel, imageLoader: ImageLoader, onBack: 
         allowed = Originals.hasReadPermission(context)
         if (allowed) vm.scan()
     }
-    val askAccess = {
-        val location = android.Manifest.permission.ACCESS_MEDIA_LOCATION
-        permission.launch(if (allowed) arrayOf(location) else Originals.READ_PERMISSIONS + location)
-    }
+    val askAccess = { permission.launch(Originals.READ_PERMISSIONS) }
     LaunchedEffect(Unit) {
-        // Location access makes the comparison see each file's exact bytes. A search that went on while the screen was
-        // closed is left to finish.
-        if (allowed && Originals.canReadLocation(context)) vm.scanIfIdle() else askAccess()
+        // A search that went on while the screen was closed is left to finish.
+        if (allowed) vm.scanIfIdle() else askAccess()
     }
     // The long searches go on in the background, with a notification saying how far they are; asked for once.
     val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
@@ -276,7 +273,7 @@ fun DuplicatesScreen(vm: DuplicatesViewModel, imageLoader: ImageLoader, onBack: 
                     )
                 }
             } else if (showIgnored) {
-                IgnoredFoldersScreen(vm, imageLoader, onBack = { showIgnored = false })
+                ScanOptionsScreen(vm, imageLoader, onBack = { showIgnored = false })
             } else {
                 Column(Modifier.fillMaxSize()) {
                     Row(Modifier.fillMaxWidth().statusBarsPadding().height(48.dp).padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -296,7 +293,6 @@ fun DuplicatesScreen(vm: DuplicatesViewModel, imageLoader: ImageLoader, onBack: 
                                     else "${groups.size} ${if (similar) "similar " else ""}${if (groups.size == 1) "item" else "items"} · ${formatSize(groups.sumOf { it.extraBytes })}"
                                 )
                             }
-                            IconButton(onClick = { showIgnored = true }) { Icon(Icons.Filled.FolderOff, "Ignored folders") }
                             // While scanning, a stop button inside a spinner.
                             if (vm.searchingFor != null) IconButton(onClick = { vm.cancelSearch() }) {
                                 Box(contentAlignment = Alignment.Center) {
@@ -305,6 +301,7 @@ fun DuplicatesScreen(vm: DuplicatesViewModel, imageLoader: ImageLoader, onBack: 
                                 }
                             }
                             else IconButton(onClick = { vm.scan() }, enabled = allowed) { Icon(Icons.Filled.Refresh, "Scan again") }
+                            IconButton(onClick = { showIgnored = true }) { Icon(Icons.Filled.Settings, "Scan options") }
                         }
                     }
                     // Not below the tabs, where it looks like part of the line under the open one.

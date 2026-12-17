@@ -22,12 +22,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,15 +46,21 @@ import androidx.compose.ui.unit.dp
 import coil.ImageLoader
 import app.compressor.DuplicatesViewModel
 import app.compressor.LibraryItem
+import app.compressor.formatSize
 
 /** [dir] with its newest file as cover; an ignored folder that is empty or gone by now has none. */
 private class Folder(val dir: String, val count: Int, val cover: LibraryItem?) {
     val name = dir.substringAfterLast('/').let { if (dir == "/storage/emulated/0") "Internal storage" else it }
 }
 
-/** The folders left out of the duplicate search, followed by all others so they can be added. */
+/**
+ * Settings for the duplicate search: the saved scan results, which can be cleared, and the folders left out of the
+ * search, followed by all others so they can be added.
+ */
 @Composable
-internal fun IgnoredFoldersScreen(vm: DuplicatesViewModel, imageLoader: ImageLoader, onBack: () -> Unit) {
+internal fun ScanOptionsScreen(vm: DuplicatesViewModel, imageLoader: ImageLoader, onBack: () -> Unit) {
+    LaunchedEffect(Unit) { vm.measureScanData() }
+    var confirmClear by remember { mutableStateOf(false) }
     val all = remember(vm.library) { vm.library.groupBy { it.dir }.mapValues { (dir, files) -> Folder(dir, files.size, files.first()) } }
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue()) }
@@ -72,14 +81,26 @@ internal fun IgnoredFoldersScreen(vm: DuplicatesViewModel, imageLoader: ImageLoa
             if (searching) {
                 SearchField(query, { query = it }, "Search folders", focusSearch, { focusSearch = false }, Modifier.weight(1f))
             } else {
-                Text("Ignored folders", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Text("Scan options", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 IconButton(onClick = { focusSearch = true; searching = true }) { Icon(Icons.Filled.Search, "Search folders") }
             }
         }
         // Its place is kept free, so nothing moves when it comes and goes.
         Box(Modifier.fillMaxWidth().height(4.dp)) { if (vm.scanning) ProgressBar(progress = { vm.progress }, modifier = Modifier.fillMaxWidth()) }
         LazyColumn(contentPadding = PaddingValues(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 16.dp), modifier = Modifier.fillMaxSize()) {
-            if (ignored.isNotEmpty() || search.isEmpty()) item(key = "ignored") { Heading("Ignored") }
+            if (search.isEmpty()) item(key = "scan data") {
+                Column {
+                    Heading("Saved scan results")
+                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(vm.scanDataBytes?.let(::formatSize) ?: "…", style = MaterialTheme.typography.bodyMedium)
+                            Small("Lets Similar and Lock screen scans skip files they've already read", maxLines = 2)
+                        }
+                        OutlinedButton(onClick = { confirmClear = true }, enabled = (vm.scanDataBytes ?: 0) > 0) { Text("Clear") }
+                    }
+                }
+            }
+            if (ignored.isNotEmpty() || search.isEmpty()) item(key = "ignored") { Heading("Ignored folders") }
             if (ignored.isEmpty() && search.isEmpty()) item(key = "none") {
                 Box(Modifier.animateItem().padding(horizontal = 16.dp, vertical = 8.dp)) { Small("None") }
             }
@@ -95,6 +116,14 @@ internal fun IgnoredFoldersScreen(vm: DuplicatesViewModel, imageLoader: ImageLoa
             }
         }
     }
+
+    if (confirmClear) AlertDialog(
+        onDismissRequest = { confirmClear = false },
+        title = { Text("Clear saved scan results?") },
+        text = { Text("The next Similar and Lock screen scans will read every file again.") },
+        confirmButton = { TextButton(onClick = { confirmClear = false; vm.clearScanData() }) { Text("Clear") } },
+        dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+    )
 }
 
 @Composable

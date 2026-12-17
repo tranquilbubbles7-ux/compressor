@@ -104,7 +104,9 @@ object ImageCompressor {
      * [minSide]. With [preview], it is the one cameras store in the file if there is one, which is much quicker to read
      * but less exact.
      */
-    fun decodeSmall(context: Context, uri: Uri, minSide: Int, preview: Boolean = false): Small = Originals.openFile(context, uri).use { file ->
+    // Opened without the GPS data: the picture doesn't need it, and Android counts reading it as using the location.
+    fun decodeSmall(context: Context, uri: Uri, minSide: Int, preview: Boolean = false): Small =
+        (context.contentResolver.openFileDescriptor(uri, "r") ?: throw IOException("Couldn't read the picture")).use { file ->
         val fd = file.fileDescriptor
         fun rewind() = Os.lseek(fd, 0, OsConstants.SEEK_SET)
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
