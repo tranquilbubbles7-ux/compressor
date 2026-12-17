@@ -77,6 +77,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -523,9 +526,19 @@ private fun SettingsCard(
                 }
                 // Stays in place for WebP and MP4, faded: taking it away would change the height and move the list.
                 val gif = g.output == GifOutput.GIF
-                val colorsAlpha by animateFloatAsState(if (gif) 1f else 0.38f, tween(200), label = "colors")
-                Column(Modifier.alpha(colorsAlpha), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(if (gif) "Colors" else "Colors (GIF only)", style = MaterialTheme.typography.bodyMedium)
+                // Dimming is the fade-in played backwards, so both look as long: with the same curve, dimming's slow end
+                // would fall on the dark side, where it can't be seen. "(GIF only)" comes and goes with it.
+                val dim by updateTransition(!gif, label = "colors").animateFloat(
+                    transitionSpec = {
+                        if (targetState) tween(200, easing = { 1f - FastOutSlowInEasing.transform(1f - it) }) else tween(200, easing = FastOutSlowInEasing)
+                    },
+                    label = "dim",
+                ) { if (it) 1f else 0f }
+                Column(Modifier.alpha(1f - 0.62f * dim), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row {
+                        Text("Colors", style = MaterialTheme.typography.bodyMedium)
+                        Text(" (GIF only)", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.alpha(dim))
+                    }
                     OptionRow(listOf(256, 128, 64, 32), enabled = !vm.isRunning && gif, selected = { c -> g.colors == c }, label = { c -> "$c" }) { c ->
                         vm.gifSettings = g.copy(colors = c)
                     }
