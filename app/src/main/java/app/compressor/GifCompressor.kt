@@ -2,6 +2,8 @@ package app.compressor
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import com.bumptech.glide.gifdecoder.GifDecoder
 import com.bumptech.glide.gifdecoder.GifHeaderParser
@@ -56,6 +58,55 @@ class GifFrames(val frames: List<Bitmap>, val delaysMs: IntArray, val width: Int
                 frames += if (tw == w && th == h) f else Bitmap.createScaledBitmap(f, tw, th, true).also { f.recycle() }
             }
             return GifFrames(frames, delays.copyOf(frames.size), w, h, dec.netscapeLoopCount)
+        }
+
+        /** Like [load], for a GIF's result: a GIF, an animated WebP made by [WebpAnim], or an MP4. */
+        fun loadResult(context: Context, file: File, budgetBytes: Long = 96L * 1024 * 1024, maxSide: Int = 1440): GifFrames = when (file.extension) {
+            "webp" -> {
+                val stills = WebpAnim.frames(file.readBytes())
+                require(stills.isNotEmpty()) { "No frames" }
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(stills[0].first, 0, stills[0].first.size, bounds)
+                val (tw, th) = fit(bounds.outWidth, bounds.outHeight, stills.size, budgetBytes, maxSide)
+                val frames = stills.map { (bytes, _) ->
+                    val f = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: error("Couldn't read a WebP frame")
+                    if (f.width == tw && f.height == th) f else Bitmap.createScaledBitmap(f, tw, th, true).also { f.recycle() }
+                }
+                GifFrames(frames, stills.map { it.second }.toIntArray(), bounds.outWidth, bounds.outHeight, 0)
+            }
+            "mp4" -> {
+                val mmr = MediaMetadataRetriever()
+                try {
+                    mmr.setDataSource(file.path)
+                    fun number(key: Int) = mmr.extractMetadata(key)?.toLongOrNull() ?: 0L
+                    val w = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH).toInt()
+                    val h = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT).toInt()
+                    val count = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT).toInt()
+                    val duration = number(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    require(w > 0 && h > 0 && count > 0) { "Couldn't read the video" }
+                    // At most this many, spread evenly: frames are read one at a time, which takes a moment each.
+                    val step = (count + MAX_VIDEO_FRAMES - 1) / MAX_VIDEO_FRAMES
+                    val picked = (0 until count step step).toList()
+                    val (tw, th) = fit(w, h, picked.size, budgetBytes, maxSide)
+                    val frames = picked.map { i ->
+                        val f = mmr.getFrameAtIndex(i) ?: error("Couldn't read a video frame")
+                        if (f.width == tw && f.height == th) f else Bitmap.createScaledBitmap(f, tw, th, true).also { f.recycle() }
+                    }
+                    val each = (duration / picked.size).toInt().coerceAtLeast(1)
+                    GifFrames(frames, IntArray(frames.size) { each }, w, h, 0)
+                } finally {
+                    mmr.release()
+                }
+            }
+            else -> load(context, Uri.fromFile(file), budgetBytes, maxSide)
+        }
+
+        private const val MAX_VIDEO_FRAMES = 200
+
+        /** The size [n] frames of [w] x [h] are shown at, to stay within [budgetBytes] and [maxSide]. */
+        private fun fit(w: Int, h: Int, n: Int, budgetBytes: Long, maxSide: Int): Pair<Int, Int> {
+            val s = min(1.0, min(sqrt(budgetBytes.toDouble() / (n.toLong() * w * h * 4)), maxSide.toDouble() / max(w, h)))
+            return max(1, (w * s).roundToInt()) to max(1, (h * s).roundToInt())
         }
     }
 }

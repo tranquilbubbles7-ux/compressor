@@ -315,7 +315,7 @@ private fun GifCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState) 
         try {
             pair = withContext(Dispatchers.IO) {
                 GifFrames.load(context, entry.originalSource(), 64L * 1024 * 1024) to
-                    GifFrames.load(context, Uri.fromFile(File(entry.outputFile!!)), 64L * 1024 * 1024)
+                    GifFrames.loadResult(context, File(entry.outputFile!!), 64L * 1024 * 1024)
             }
         } catch (t: Throwable) {
             error = t.message ?: "Could not load GIFs"

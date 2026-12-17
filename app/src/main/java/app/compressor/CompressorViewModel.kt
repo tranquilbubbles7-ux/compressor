@@ -1,7 +1,9 @@
 package app.compressor
 
 import android.app.Application
+import android.content.ContentValues
 import android.net.Uri
+import android.provider.MediaStore
 import android.webkit.MimeTypeMap
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -51,6 +53,7 @@ class CompressorViewModel(app: Application) : AndroidViewModel(app) {
             maxWidth = prefs.getInt("gif_w", 0),
             colors = prefs.getInt("gif_colors", 128),
             maxFps = prefs.getInt("gif_fps", 15),
+            output = runCatching { GifOutput.valueOf(prefs.getString("gif_out", null) ?: "") }.getOrDefault(GifOutput.GIF),
         )
     )
 
@@ -75,7 +78,7 @@ class CompressorViewModel(app: Application) : AndroidViewModel(app) {
                     .putString("vid_codec", v.codec.name)
                     .putInt("settings_version", 3)
                     .putString("save_mode", m.name)
-                    .putInt("gif_w", g.maxWidth).putInt("gif_colors", g.colors).putInt("gif_fps", g.maxFps)
+                    .putInt("gif_w", g.maxWidth).putInt("gif_colors", g.colors).putInt("gif_fps", g.maxFps).putString("gif_out", g.output.name)
                     .apply()
             }
         }
@@ -254,12 +257,12 @@ class CompressorViewModel(app: Application) : AndroidViewModel(app) {
                         withContext(NonCancellable) {
                             val info = withContext(Dispatchers.IO) { originalInfo(ctx, e) }
                             val target = checkNotNull(info.mediaUri)
-                            val copy = replaceOriginal(ctx, e, target, File(e.outputFile!!), info)
+                            val (copy, uri) = replaceOriginal(ctx, e, target, File(e.outputFile!!), info)
                             val counted = e.originalSize - e.compressedSize
                             count(e, counted)
                             update(id) {
                                 it.copy(
-                                    awaitingChoice = false, replaced = true, savedUri = target,
+                                    awaitingChoice = false, replaced = true, savedUri = uri,
                                     originalCopy = copy, countedSavings = counted, error = null,
                                 )
                             }
@@ -278,13 +281,49 @@ class CompressorViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Replaces [target] safely and returns the session's copy of the untouched original, used for comparing. */
-    private suspend fun replaceOriginal(ctx: Application, e: MediaEntry, target: Uri, file: File, info: OriginalInfo): String {
+    /**
+     * Replaces [target] safely. Returns the session's copy of the untouched original, used for comparing, and the
+     * gallery item the result now is.
+     */
+    private suspend fun replaceOriginal(ctx: Application, e: MediaEntry, target: Uri, file: File, info: OriginalInfo): Pair<String, Uri> {
+        if (e.kind == MediaKind.GIF && file.extension != "gif") return replaceWithConverted(ctx, e, target, file, info)
         val existing = e.originalCopy
         val copy = existing?.let(::File) ?: File(outDir, "${e.id}_original")
         SafeReplace.replace(ctx, target, file, e, info, keepOriginalAs = if (existing == null) copy else null)
-        return copy.absolutePath
+        return copy.absolutePath to target
     }
+
+    /**
+     * A GIF made into a WebP or MP4 can't be written over the GIF's gallery item (Android won't make a GIF a video).
+     * The result is saved in the GIF's folder with its date, so it takes its place in the gallery, and the GIF goes to
+     * the trash, where it can be restored for 30 days.
+     */
+    private suspend fun replaceWithConverted(ctx: Application, e: MediaEntry, target: Uri, file: File, info: OriginalInfo): Pair<String, Uri> =
+        withContext(Dispatchers.IO + NonCancellable) {
+            val copy = e.originalCopy?.let(::File) ?: File(outDir, "${e.id}_original").also { f ->
+                ctx.contentResolver.openInputStream(target)!!.use { input -> f.outputStream().use { input.copyTo(it) } }
+            }
+            val video = file.extension == "mp4"
+            val mime = if (video) "video/mp4" else "image/webp"
+            val name = "${ImageCompressor.baseName(e.name)}.${file.extension}"
+            val date = info.dateTakenMs ?: info.dateModifiedSec?.times(1000)
+            // Galleries take a video's date from the file itself.
+            if (video && date != null) setMp4Date(file, date)
+            val internal = "/storage/emulated/0/"
+            val folder = info.path?.takeIf { it.startsWith(internal) }?.removePrefix(internal)?.substringBeforeLast('/', "")?.takeIf { it.isNotEmpty() }?.plus("/")
+            // Android only keeps photos and videos in some folders (not Download, for one): there, the usual one.
+            val uri = folder?.let { runCatching { Gallery.save(ctx, file, name, mime, video, date, it) }.getOrNull() }
+                ?: Gallery.save(ctx, file, name, mime, video, date)
+            // Android reads the date from the new file itself (an MP4 says it was made now): the GIF's goes back on.
+            Originals.restoreDates(ctx, uri, info.copy(dateTakenMs = date))
+            try {
+                ctx.contentResolver.update(target, ContentValues().apply { put(MediaStore.MediaColumns.IS_TRASHED, 1) }, null, null)
+                AppTrash.add(ctx, listOf(target))
+            } catch (t: Exception) {
+                withContext(Dispatchers.Main) { message = "Couldn't move ${e.name} to the trash, so it's still there too" }
+            }
+            copy.absolutePath to uri
+        }
 
     /**
      * Throws away an item's compressed version: the waiting result in "Decide after", or the copy saved to the
@@ -374,9 +413,12 @@ class CompressorViewModel(app: Application) : AndroidViewModel(app) {
                     ImageCompressor.compress(ctx, start, source, settings, outDir, keepDates = replace)
                 }
                 MediaKind.GIF -> withContext(Dispatchers.Default) {
-                    GifCompressor.compress(ctx, start, source, gifSettings, outDir) { p ->
-                        // Progress comes from a worker thread; the list is updated on the main thread.
-                        viewModelScope.launch(Dispatchers.Main) { update(id) { it.copy(progress = p) } }
+                    // Progress comes from a worker thread; the list is updated on the main thread.
+                    val progress = { p: Float -> viewModelScope.launch(Dispatchers.Main) { update(id) { it.copy(progress = p) } }; Unit }
+                    when (gifSettings.output) {
+                        GifOutput.GIF -> GifCompressor.compress(ctx, start, source, gifSettings, outDir, progress)
+                        GifOutput.WEBP -> GifToWebp.convert(ctx, start, source, gifSettings, imageSettings.quality, outDir, progress)
+                        GifOutput.MP4 -> GifToMp4.convert(ctx, start, source, gifSettings, videoSettings, outDir, progress)
                     }
                 }
                 MediaKind.VIDEO -> VideoCompressor.compress(ctx, start, videoSettings, outDir, source, info.dateTakenMs, keepDates = replace) { p ->
@@ -393,15 +435,15 @@ class CompressorViewModel(app: Application) : AndroidViewModel(app) {
                 val savedUri: Uri? = when {
                     !gained || defer -> if (start.replaced) start.savedUri else null
                     replace -> {
-                        val target = info.mediaUri!!
-                        originalCopy = replaceOriginal(ctx, start, target, file, info)
-                        target
+                        val (copy, uri) = replaceOriginal(ctx, start, info.mediaUri!!, file, info)
+                        originalCopy = copy
+                        uri
                     }
                     else -> withContext(Dispatchers.IO) {
                         // Keep original: a normal new file (dated now) named after the original, marked as compressed.
                         val ext = if (mime == start.mime) start.name.substringAfterLast('.', file.extension) else file.extension
                         val name = "${ImageCompressor.baseName(start.name)}_compressed.$ext"
-                        Gallery.save(ctx, file, name, mime, start.kind == MediaKind.VIDEO, dateTakenMs = null)
+                        Gallery.save(ctx, file, name, mime, mime.startsWith("video/"), dateTakenMs = null)
                     }
                 }
                 val saved = start.originalSize - size

@@ -19,8 +19,8 @@ object Gallery {
         }
     }
 
-    /** Copies [file] into Pictures/Compressor or Movies/Compressor and returns its MediaStore uri. */
-    fun save(context: Context, file: File, displayName: String, mime: String, isVideo: Boolean, dateTakenMs: Long?): Uri {
+    /** Copies [file] into [folder] (else Pictures/Compressor or Movies/Compressor) and returns its MediaStore uri. */
+    fun save(context: Context, file: File, displayName: String, mime: String, isVideo: Boolean, dateTakenMs: Long?, folder: String? = null): Uri {
         val cr = context.contentResolver
         val collection = if (isVideo) {
             MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
@@ -30,7 +30,7 @@ object Gallery {
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
             put(MediaStore.MediaColumns.MIME_TYPE, mime)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, if (isVideo) "Movies/Compressor" else "Pictures/Compressor")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, folder ?: if (isVideo) "Movies/Compressor" else "Pictures/Compressor")
             put(MediaStore.MediaColumns.IS_PENDING, 1)
             dateTakenMs?.let { put(MediaStore.MediaColumns.DATE_TAKEN, it) }
         }

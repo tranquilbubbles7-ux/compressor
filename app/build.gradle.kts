@@ -87,6 +87,7 @@ dependencies {
     implementation("io.coil-kt:coil-video:2.7.0")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+    testImplementation("junit:junit:4.13.2")
     // Reads the text on lock screen screenshots ("Charging stopped to protect battery"), on the phone. The model is
     // included (about 11 MB per processor type); the Play services version can't be tested on the emulator.
     implementation("com.google.mlkit:text-recognition:16.0.1")

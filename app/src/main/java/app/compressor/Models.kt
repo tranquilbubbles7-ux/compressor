@@ -77,11 +77,15 @@ enum class VideoCodec(val label: String) { H264("H.264"), HEVC("H.265") }
 /** A compressed file in the app cache, with its size in pixels and the original's (as displayed). */
 data class CompressResult(val file: File, val mime: String, val width: Int, val height: Int, val originalWidth: Int, val originalHeight: Int)
 
-/** GIF re-encoding: [maxWidth] 0 = keep size; [colors] up to 256; [maxFps] 0 = keep every frame. */
+/** What GIFs become: a smaller GIF, an animated WebP (still loops), or an MP4 (smallest, plays as a video). */
+enum class GifOutput(val label: String) { GIF("GIF"), WEBP("WebP"), MP4("MP4") }
+
+/** GIF re-encoding: [maxWidth] 0 = keep size; [colors] up to 256 (GIF only); [maxFps] 0 = keep every frame. */
 data class GifSettings(
     val maxWidth: Int = 0,
     val colors: Int = 128,
     val maxFps: Int = 15,
+    val output: GifOutput = GifOutput.GIF,
 )
 
 data class VideoSettings(

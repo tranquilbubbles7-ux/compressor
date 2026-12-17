@@ -90,6 +90,7 @@ import app.compressor.Originals
 import app.compressor.SaveMode
 import app.compressor.UpdateChecker
 import app.compressor.UpdateInstaller
+import app.compressor.GifOutput
 import app.compressor.ImageFormat
 import app.compressor.ItemStatus
 import app.compressor.MediaEntry
@@ -407,7 +408,7 @@ private fun SettingsCard(
                     SummaryRow(
                         "GIFs",
                         listOfNotNull(
-                            "${g.colors} colors",
+                            if (g.output == GifOutput.GIF) "${g.colors} colors" else "as ${g.output.label}",
                             g.maxFps.takeIf { it > 0 }?.let { "$it fps" },
                             g.maxWidth.takeIf { it > 0 }?.let { "max $it px" },
                         ).joinToString(", "),
@@ -497,20 +498,34 @@ private fun SettingsCard(
                 Spacer(Modifier.height(8.dp))
                 Text("GIFS", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 val g = vm.gifSettings
+                Text("Save as", style = MaterialTheme.typography.bodyMedium)
+                OptionRow(GifOutput.entries, enabled = !vm.isRunning, selected = { o -> g.output == o }, label = { o -> o.label }) { o ->
+                    vm.gifSettings = g.copy(output = o)
+                }
+                Text(
+                    when (g.output) {
+                        GifOutput.GIF -> "Keeps the GIF format."
+                        GifOutput.WEBP -> "Animated WebP: much smaller, still loops. Uses the image quality."
+                        GifOutput.MP4 -> "Smallest. Plays as a video instead of looping. Uses the video quality and codec."
+                    },
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Text("Max width", style = MaterialTheme.typography.bodyMedium)
                 OptionRow(listOf(0, 640, 480, 320), enabled = !vm.isRunning, selected = { w -> g.maxWidth == w }, label = { w -> if (w == 0) "Original" else "$w px" }) { w ->
                     vm.gifSettings = g.copy(maxWidth = w)
                 }
-                Text("Colors", style = MaterialTheme.typography.bodyMedium)
-                OptionRow(listOf(256, 128, 64, 32), enabled = !vm.isRunning, selected = { c -> g.colors == c }, label = { c -> "$c" }) { c ->
-                    vm.gifSettings = g.copy(colors = c)
+                if (g.output == GifOutput.GIF) {
+                    Text("Colors", style = MaterialTheme.typography.bodyMedium)
+                    OptionRow(listOf(256, 128, 64, 32), enabled = !vm.isRunning, selected = { c -> g.colors == c }, label = { c -> "$c" }) { c ->
+                        vm.gifSettings = g.copy(colors = c)
+                    }
                 }
                 Text("Frame rate", style = MaterialTheme.typography.bodyMedium)
                 OptionRow(listOf(0, 20, 15, 10), enabled = !vm.isRunning, selected = { f -> g.maxFps == f }, label = { f -> if (f == 0) "Original" else "$f fps" }) { f ->
                     vm.gifSettings = g.copy(maxFps = f)
                 }
                 Text(
-                    "Fewer colors and frames = smaller file.",
+                    if (g.output == GifOutput.GIF) "Fewer colors and frames = smaller file." else "Fewer frames = smaller file.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }

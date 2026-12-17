@@ -19,6 +19,8 @@ installing it updates the app in place and keeps your saved total and settings.
 - **Compress** runs the batch. The **Saving** setting decides what happens next: choose per file
   (default), replace the original in place, or keep it and save a copy to `Pictures/Compressor` / `Movies/Compressor`.
 - Replacing backs up the original first. If the app is stopped partway, it offers to restore the original at the next launch.
+- **GIFs** can be saved as a smaller GIF, an animated **WebP** (much smaller, still loops) or an **MP4** (smallest,
+  plays as a video). With Replace, a WebP or MP4 is saved in the GIF's folder with its date and the GIF goes to the trash.
 - Tap a finished item to **compare**: Slider (drag the line) or Side by side. Pinch to zoom, drag to pan,
   double-tap to zoom in/out. Zoom stays synced between the two sides. Videos play in sync, with 0.5×/0.25× speed.
 - Each item shows MB saved and % reduced; the top card shows the all-time total (persisted, resettable).
