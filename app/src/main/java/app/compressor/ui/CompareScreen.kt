@@ -91,6 +91,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
+import app.compressor.FullFrames
 import app.compressor.GifFrames
 import app.compressor.ImageCompressor
 import app.compressor.MediaEntry
@@ -310,6 +311,7 @@ private fun ImageCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
 private fun GifCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState) {
     val context = LocalContext.current
     var pair by remember(entry.id) { mutableStateOf<Pair<GifFrames, GifFrames>?>(null) }
+    var full by remember(entry.id) { mutableStateOf<Pair<FullFrames?, FullFrames?>?>(null) }
     var error by remember(entry.id) { mutableStateOf<String?>(null) }
     LaunchedEffect(entry.id, entry.outputFile) {
         try {
@@ -317,11 +319,20 @@ private fun GifCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState) 
                 GifFrames.load(context, entry.originalSource(), 64L * 1024 * 1024) to
                     GifFrames.loadResult(context, File(entry.outputFile!!), 64L * 1024 * 1024)
             }
+            full = withContext(Dispatchers.IO) {
+                runCatching { FullFrames.gif(context, entry.originalSource()) }.getOrNull() to
+                    runCatching { FullFrames.result(File(entry.outputFile!!)) }.getOrNull()
+            }
         } catch (t: Throwable) {
             error = t.message ?: "Could not load GIFs"
         }
     }
-    DisposableEffect(entry.id) { onDispose { pair?.let { (a, b) -> (a.frames + b.frames).forEach { it.recycle() } } } }
+    DisposableEffect(entry.id) {
+        onDispose {
+            pair?.let { (a, b) -> (a.frames + b.frames).forEach { it.recycle() } }
+            full?.let { (a, b) -> a?.close(); b?.close() }
+        }
+    }
     val p = pair
     when {
         error != null -> Text(error!!, color = ErrorRed, modifier = Modifier.padding(16.dp))
@@ -343,8 +354,10 @@ private fun GifCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState) 
                     last = now
                 }
             }
-            val fa = aImages[a.frameAt(position).coerceIn(0, aImages.lastIndex)]
-            val fb = bImages[b.frameAt(position * b.durationMs / duration).coerceIn(0, bImages.lastIndex)]
+            val ia = a.frameAt(position).coerceIn(0, aImages.lastIndex)
+            val ib = b.frameAt(position * b.durationMs / duration).coerceIn(0, bImages.lastIndex)
+            val fa = fullOr(full?.first, ia, aImages.size, aImages[ia])
+            val fb = fullOr(full?.second, ib, bImages.size, bImages[ib])
             val aspect = a.width.toFloat() / a.height
             zoom.contentAspect = aspect
             Column(Modifier.fillMaxSize()) {
@@ -379,6 +392,25 @@ private fun GifCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState) 
             }
         }
     }
+}
+
+/**
+ * Frame [index] of [source] at full size, else [scaled] (instant, but maybe much smaller) until it is made. The next
+ * frame is made ahead, so playing shows full-size frames on time; while one is still coming, the frame before it stays.
+ */
+@Composable
+internal fun fullOr(source: FullFrames?, index: Int, count: Int, scaled: ImageBitmap): ImageBitmap {
+    var last by remember(source) { mutableStateOf<Pair<Int, ImageBitmap>?>(null) }
+    LaunchedEffect(source, index) {
+        val s = source ?: return@LaunchedEffect
+        val b = withContext(s.dispatcher) { s.decode(index) } ?: return@LaunchedEffect
+        last = index to b.asImageBitmap()
+        if (count > 1) withContext(s.dispatcher) { s.decode((index + 1) % count) }
+    }
+    source?.cached(index)?.let { b -> return remember(b) { b.asImageBitmap() } }
+    val (i, b) = last ?: return scaled
+    val previous = i == index - 1 || (index == 0 && i == count - 1)
+    return if (i == index || previous) b else scaled
 }
 
 @Composable

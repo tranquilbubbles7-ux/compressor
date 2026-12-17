@@ -84,6 +84,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import app.compressor.FullFrames
 import app.compressor.GifFrames
 import app.compressor.ImageCompressor
 import app.compressor.LibraryItem
@@ -240,6 +241,7 @@ private fun Modifier.viewerZoom(zoom: ZoomState, onTap: () -> Unit) = this
 private fun GifPage(uri: Uri, active: Boolean, zoom: ZoomState, controls: Boolean, onControls: (Boolean) -> Unit) {
     val context = LocalContext.current
     var gif by remember(uri) { mutableStateOf<GifFrames?>(null) }
+    var full by remember(uri) { mutableStateOf<FullFrames?>(null) }
     var failed by remember(uri) { mutableStateOf(false) }
     if (!active) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -250,11 +252,12 @@ private fun GifPage(uri: Uri, active: Boolean, zoom: ZoomState, controls: Boolea
             val g = withContext(Dispatchers.IO) { GifFrames.load(context, uri) }
             zoom.contentAspect = g.width.toFloat() / g.height
             gif = g
+            full = withContext(Dispatchers.IO) { runCatching { FullFrames.gif(context, uri) }.getOrNull() }
         } catch (_: Throwable) {
             failed = true
         }
     }
-    DisposableEffect(uri) { onDispose { gif?.frames?.forEach { it.recycle() }; gif = null } }
+    DisposableEffect(uri) { onDispose { gif?.frames?.forEach { it.recycle() }; gif = null; full?.close(); full = null } }
     val g = gif
     if (g == null || g.frames.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -281,7 +284,7 @@ private fun GifPage(uri: Uri, active: Boolean, zoom: ZoomState, controls: Boolea
     }
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().viewerZoom(zoom) { onControls(!controls); touched++ }, contentAlignment = Alignment.Center) {
-            ZoomedImage(images[index], zoom)
+            ZoomedImage(fullOr(full, index, images.size, images[index]), zoom)
         }
         PlaybackOverlay(
             visible = controls,

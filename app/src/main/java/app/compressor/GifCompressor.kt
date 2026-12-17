@@ -85,7 +85,7 @@ class GifFrames(val frames: List<Bitmap>, val delaysMs: IntArray, val width: Int
                     val duration = number(MediaMetadataRetriever.METADATA_KEY_DURATION)
                     require(w > 0 && h > 0 && count > 0) { "Couldn't read the video" }
                     // At most this many, spread evenly: frames are read one at a time, which takes a moment each.
-                    val step = (count + MAX_VIDEO_FRAMES - 1) / MAX_VIDEO_FRAMES
+                    val step = videoStep(count)
                     val picked = (0 until count step step).toList()
                     val (tw, th) = fit(w, h, picked.size, budgetBytes, maxSide)
                     val frames = picked.map { i ->
@@ -102,6 +102,9 @@ class GifFrames(val frames: List<Bitmap>, val delaysMs: IntArray, val width: Int
         }
 
         private const val MAX_VIDEO_FRAMES = 200
+
+        /** Every how many of a video's frames one is loaded, so at most [MAX_VIDEO_FRAMES] are. */
+        fun videoStep(count: Int): Int = ((count + MAX_VIDEO_FRAMES - 1) / MAX_VIDEO_FRAMES).coerceAtLeast(1)
 
         /** The size [n] frames of [w] x [h] are shown at, to stay within [budgetBytes] and [maxSide]. */
         private fun fit(w: Int, h: Int, n: Int, budgetBytes: Long, maxSide: Int): Pair<Int, Int> {
