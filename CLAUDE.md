@@ -32,3 +32,5 @@ Android app (Kotlin, Jetpack Compose) that compresses photos and videos and find
   about as long as on a big phone library.
 - Keep turns short: run the one test that settles a question first, before building fixes for guesses, and keep
   emulator waits tight. Ask before starting long investigations.
+- `uiautomator dump` fails while something animates (a playing GIF or video): check those screens with screenshots.
+  Builds older than the latest release show an update banner that moves the main screen's buttons down.
