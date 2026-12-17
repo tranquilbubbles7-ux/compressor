@@ -30,3 +30,5 @@ Android app (Kotlin, Jetpack Compose) that compresses photos and videos and find
   only take screenshots for visual checks, scaled down.
 - Test data on the emulator: ~6,000 photos in `Pictures/gen*` and ~2,400 in `Pictures/Screenshots`, so scans take
   about as long as on a big phone library.
+- Keep turns short: run the one test that settles a question first, before building fixes for guesses, and keep
+  emulator waits tight. Ask before starting long investigations.
