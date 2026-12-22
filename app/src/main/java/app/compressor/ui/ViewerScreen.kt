@@ -163,7 +163,7 @@ fun ViewerScreen(
                 Column(Modifier.weight(1f)) {
                     Text(item.name, color = Color.White, style = MaterialTheme.typography.titleSmall, maxLines = if (details) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        "${resolution?.let { "$it | " }.orEmpty()}${formatSize(item.size)} · ${pager.currentPage + 1} of ${items.size}",
+                        "${formatSize(item.size)}${resolution?.let { " | $it" }.orEmpty()} · ${pager.currentPage + 1} of ${items.size}",
                         color = Color.White.copy(alpha = 0.75f),
                         style = MaterialTheme.typography.bodySmall,
                     )

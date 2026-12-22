@@ -3,6 +3,7 @@
 package app.compressor
 
 import android.content.Context
+import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
@@ -47,6 +48,7 @@ object VideoCompressor {
         /** Recording time from the file's own header, if it has one. */
         val dateMs: Long? = null,
         val location: Pair<Float, Float>? = null,
+        val durationMs: Long = 0,
     )
 
     /** Width/height as displayed (rotation applied), overall bitrate, and frame rate. */
@@ -63,6 +65,7 @@ object VideoCompressor {
                 if (swap) h else w, if (swap) w else h, br, frameRate(context, uri),
                 dateMs = parseDate(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DATE)),
                 location = parseLocation(mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_LOCATION)),
+                durationMs = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0,
             )
         } finally {
             mmr.release()
@@ -164,8 +167,8 @@ object VideoCompressor {
             .setEffects(Effects(emptyList(), videoEffects))
             .build()
 
-        val encoderFactory = DefaultEncoderFactory.Builder(context)
-            .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bitrate).build())
+        fun encoder(mode: Int) = DefaultEncoderFactory.Builder(context)
+            .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bitrate).setBitrateMode(mode).build())
             .setEnableFallback(true)
             .build()
 
@@ -182,11 +185,30 @@ object VideoCompressor {
             }
             info.location?.let { (lat, lon) -> entries.add(Mp4LocationData(lat, lon)) }
         }
-        try {
-            export(context, edited, outFile, mime, encoderFactory, InAppMuxer.Factory.Builder().setMetadataProvider(metadata).build(), onProgress)
-        } catch (e: ExportException) {
-            // Media3's own muxer cannot handle every input; Android's muxer always can, just without the dates.
-            export(context, edited, outFile, mime, encoderFactory, null, onProgress)
+        suspend fun encode(file: File, mode: Int) {
+            try {
+                export(context, edited, file, mime, encoder(mode), InAppMuxer.Factory.Builder().setMetadataProvider(metadata).build(), onProgress)
+            } catch (e: ExportException) {
+                // Media3's own muxer cannot handle every input; Android's muxer always can, just without the dates.
+                export(context, edited, file, mime, encoder(mode), null, onProgress)
+            }
+            withContext(Dispatchers.IO) { removeMp4FreeSpace(file) }
+        }
+        encode(outFile, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+
+        // Since Android 12, phones raise a low bitrate to keep up a minimum quality, which can make a small video
+        // bigger than it was. They don't do that at a constant bitrate, so such a result is encoded again that way.
+        val expected = (bitrate + 128_000L) * info.durationMs / 8000
+        if (info.durationMs > 0 && outFile.length() > expected * 13 / 10) {
+            val constant = File(outDir, "${entry.id}_constant.mp4")
+            try {
+                encode(constant, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+                if (constant.length() < outFile.length()) constant.renameTo(outFile)
+            } catch (_: ExportException) {
+                // Not every encoder can; the first result stays.
+            } finally {
+                constant.delete()
+            }
         }
 
         val outInfo = withContext(Dispatchers.IO) { runCatching { probe(context, Uri.fromFile(outFile)) }.getOrNull() }

@@ -26,6 +26,8 @@ data class MediaEntry(
     val countedSavings: Long = 0,
     val originalWidth: Int = 0,
     val originalHeight: Int = 0,
+    /** Full path of the original file, once known. */
+    val originalPath: String? = null,
     val outputWidth: Int = 0,
     val outputHeight: Int = 0,
     val error: String? = null,

@@ -97,6 +97,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -320,6 +321,7 @@ private fun HelpDialog(entry: MediaEntry, onDismiss: () -> Unit) {
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(entry.name, fontWeight = FontWeight.SemiBold)
+                entry.originalPath?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 Text("Original: ${formatSize(entry.originalSize)}${dims(entry.originalWidth, entry.originalHeight)}")
                 Text("Compressed: ${formatSize(entry.compressedSize)}${dims(entry.outputWidth, entry.outputHeight)}")
                 if (entry.savedBytes > 0) {
@@ -648,23 +650,17 @@ private fun Label(text: String, modifier: Modifier) {
 @Composable
 private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState, bars: Bars) {
     val context = LocalContext.current
-    val original = remember(entry.id) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(entry.originalSource()))
-            repeatMode = Player.REPEAT_MODE_ALL
-            setSeekParameters(SeekParameters.EXACT)
-            prepare()
-        }
+    // Both pictures play without sound, so they run on the same clock: a player with sound goes by the audio device's,
+    // which starts late and wanders. The original's sound comes from a third player, which follows them.
+    fun player(source: Uri, without: Int) = ExoPlayer.Builder(context).build().apply {
+        setMediaItem(MediaItem.fromUri(source))
+        setSeekParameters(SeekParameters.EXACT)
+        trackSelectionParameters = trackSelectionParameters.buildUpon().setTrackTypeDisabled(without, true).build()
+        prepare()
     }
-    val compressed = remember(entry.id) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(Uri.fromFile(File(entry.outputFile!!))))
-            repeatMode = Player.REPEAT_MODE_ALL
-            setSeekParameters(SeekParameters.EXACT)
-            volume = 0f // only hear the original
-            prepare()
-        }
-    }
+    val original = remember(entry.id) { player(entry.originalSource(), without = C.TRACK_TYPE_AUDIO) }
+    val compressed = remember(entry.id) { player(Uri.fromFile(File(entry.outputFile!!)), without = C.TRACK_TYPE_AUDIO) }
+    val sound = remember(entry.id) { player(entry.originalSource(), without = C.TRACK_TYPE_VIDEO) }
     var aspect by remember { mutableFloatStateOf(16f / 9f) }
     var playing by remember { mutableStateOf(false) }
     var position by remember { mutableLongStateOf(0L) }
@@ -685,30 +681,53 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
             original.removeListener(listener)
             original.release()
             compressed.release()
-        }
-    }
-
-    // Poll position and keep the compressed player in step with the original.
-    LaunchedEffect(entry.id) {
-        var tick = 0
-        while (true) {
-            if (!seeking) position = original.currentPosition
-            duration = original.duration.coerceAtLeast(0)
-            if (++tick % 5 == 0 && original.isPlaying && abs(original.currentPosition - compressed.currentPosition) > 250) {
-                compressed.seekTo(original.currentPosition)
-            }
-            delay(100)
+            sound.release()
         }
     }
 
     fun setPlaying(p: Boolean) {
         playing = p
         if (!p) {
-            original.pause(); compressed.pause()
+            original.pause(); compressed.pause(); sound.pause()
             compressed.seekTo(original.currentPosition)
         } else {
             compressed.seekTo(original.currentPosition)
-            original.play(); compressed.play()
+            sound.seekTo(original.currentPosition)
+            original.play(); compressed.play(); sound.play()
+        }
+    }
+
+    // Keeps the compressed video in step with the original. The players don't loop by themselves, as their lengths
+    // differ slightly and they would drift further apart each time round: both are started over together.
+    LaunchedEffect(entry.id) {
+        suspend fun ready() {
+            while (original.playbackState != Player.STATE_READY || compressed.playbackState != Player.STATE_READY) delay(10)
+        }
+        var nudge = 1f
+        while (true) {
+            if (!seeking) position = original.currentPosition
+            duration = original.duration.coerceAtLeast(0)
+            var wanted = 1f
+            if (playing && !seeking) {
+                if (original.playbackState == Player.STATE_ENDED) {
+                    original.pause(); compressed.pause(); sound.pause()
+                    original.seekTo(0); compressed.seekTo(0); sound.seekTo(0)
+                    ready()
+                    if (playing) { original.play(); compressed.play(); sound.play() }
+                } else if (original.isPlaying && compressed.playbackState != Player.STATE_ENDED) {
+                    // A small gap is closed by playing a little slower or faster, which doesn't stutter as a seek does.
+                    val ahead = compressed.currentPosition - original.currentPosition
+                    if (abs(ahead) > 200) compressed.seekTo(original.currentPosition)
+                    else if (abs(ahead) > 10) wanted = if (ahead > 0) 0.93f else 1.07f
+                    // A little off can't be heard; further off, it skips to where the pictures are.
+                    if (sound.isPlaying && abs(sound.currentPosition - original.currentPosition) > 150) sound.seekTo(original.currentPosition)
+                }
+            }
+            if (wanted != nudge || compressed.playbackParameters.speed != speed * wanted) {
+                nudge = wanted
+                compressed.playbackParameters = PlaybackParameters(speed * wanted)
+            }
+            delay(30)
         }
     }
 
@@ -751,6 +770,7 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
                     position = (f * duration).toLong()
                     original.seekTo(position)
                     compressed.seekTo(position)
+                    sound.seekTo(position)
                 },
                 onValueChangeFinished = { seeking = false },
                 modifier = Modifier.weight(1f),
@@ -761,6 +781,7 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
                 val params = PlaybackParameters(speed)
                 original.playbackParameters = params
                 compressed.playbackParameters = params
+                sound.playbackParameters = params
             }) { Text(if (speed == 1f) "1×" else "${speed}×") }
         } }
         Spacer(Modifier.height(2.dp))

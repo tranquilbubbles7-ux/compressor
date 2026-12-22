@@ -490,6 +490,7 @@ class CompressorViewModel(app: Application) : AndroidViewModel(app) {
                         compressedSize = size,
                         countedSavings = if (written) saved else it.countedSavings,
                         originalWidth = result.originalWidth, originalHeight = result.originalHeight,
+                        originalPath = it.originalPath ?: info.path,
                         outputWidth = result.width, outputHeight = result.height,
                     )
                 }
