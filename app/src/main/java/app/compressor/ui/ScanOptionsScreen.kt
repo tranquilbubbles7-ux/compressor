@@ -38,6 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -135,14 +136,19 @@ internal fun ScanOptionsScreen(vm: DuplicatesViewModel, imageLoader: ImageLoader
                 }
             }
             if (search.isEmpty()) item(key = "ignored") {
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 10.dp).clickable { ignoredOnly = true }.heightIn(min = 56.dp).padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(Icons.Filled.FolderOff, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("Ignored folders", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
-                    Small("${vm.ignored.size}")
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                val line = MaterialTheme.colorScheme.surfaceContainerHighest
+                Column(Modifier.padding(top = 10.dp)) {
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = line)
+                    Row(
+                        Modifier.fillMaxWidth().clickable { ignoredOnly = true }.heightIn(min = 56.dp).padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Filled.FolderOff, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Ignored folders", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
+                        Small("${vm.ignored.size}")
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = line)
                 }
             }
             // A search here finds ignored folders too.
