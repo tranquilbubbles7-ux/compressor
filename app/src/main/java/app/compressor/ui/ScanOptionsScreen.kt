@@ -11,6 +11,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -27,10 +29,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.FolderOff
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -69,8 +73,8 @@ private class Folder(val dir: String, val count: Int, val cover: LibraryItem?) {
 }
 
 /**
- * Settings for the duplicate search: the saved scan results, which can be cleared, and the folders left out of the
- * search, followed by all others so they can be added.
+ * Settings for the duplicate search: the saved scan results, which can be cleared, and the folders, so they can be left
+ * out of the search. Those already left out are listed on a screen of their own, as there can be many.
  */
 @Composable
 internal fun ScanOptionsScreen(vm: DuplicatesViewModel, imageLoader: ImageLoader, onBack: () -> Unit) {
@@ -82,8 +86,16 @@ internal fun ScanOptionsScreen(vm: DuplicatesViewModel, imageLoader: ImageLoader
     var focusSearch by remember { mutableStateOf(false) }
     val search = query.text.trim()
     val matches = { f: Folder -> search.isEmpty() || f.name.contains(search, ignoreCase = true) || folderPath(f.dir).contains(search, ignoreCase = true) }
-    // Back closes a search first.
-    val goBack = { if (searching) { searching = false; query = TextFieldValue() } else onBack() }
+    // Whether the list of ignored folders is open. Each screen keeps its own place.
+    var ignoredOnly by rememberSaveable { mutableStateOf(false) }
+    val mainList = rememberLazyListState()
+    val ignoredList = rememberLazyListState()
+    // Back closes a search first, then the list of ignored folders.
+    val goBack = {
+        if (searching) { searching = false; query = TextFieldValue() }
+        else if (ignoredOnly) ignoredOnly = false
+        else onBack()
+    }
     BackHandler(onBack = goBack)
 
     val order = compareBy(String.CASE_INSENSITIVE_ORDER, Folder::name)
@@ -92,17 +104,23 @@ internal fun ScanOptionsScreen(vm: DuplicatesViewModel, imageLoader: ImageLoader
 
     Column(Modifier.fillMaxSize().imePadding()) {
         Row(Modifier.fillMaxWidth().statusBarsPadding().height(56.dp).padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = goBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back to duplicates") }
+            IconButton(onClick = goBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
             if (searching) {
                 SearchField(query, { query = it }, "Search folders", focusSearch, { focusSearch = false }, Modifier.weight(1f))
             } else {
-                Text("Scan options", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Text(if (ignoredOnly) "Ignored folders" else "Scan options", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 IconButton(onClick = { focusSearch = true; searching = true }) { Icon(Icons.Filled.Search, "Search folders") }
             }
         }
         // Its place is kept free, so nothing moves when it comes and goes.
         Box(Modifier.fillMaxWidth().height(4.dp)) { if (vm.scanning) ProgressBar(progress = { vm.progress }, modifier = Modifier.fillMaxWidth()) }
-        LazyColumn(contentPadding = PaddingValues(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 16.dp), modifier = Modifier.fillMaxSize()) {
+        val bottom = PaddingValues(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 16.dp)
+        if (ignoredOnly) LazyColumn(state = ignoredList, contentPadding = bottom, modifier = Modifier.fillMaxSize()) {
+            if (ignored.isEmpty()) item(key = "none") {
+                Box(Modifier.animateItem().padding(16.dp)) { Small(if (search.isEmpty()) "None" else "No matches") }
+            }
+            items(ignored, key = { it.dir }) { f -> IgnoredRow(f, imageLoader, Modifier.animateItem()) { vm.unignore(f.dir) } }
+        } else LazyColumn(state = mainList, contentPadding = bottom, modifier = Modifier.fillMaxSize()) {
             if (search.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) item(key = "auto delete") { AutoDeleteSetting() }
             if (search.isEmpty()) item(key = "scan data") {
                 Column {
@@ -116,17 +134,26 @@ internal fun ScanOptionsScreen(vm: DuplicatesViewModel, imageLoader: ImageLoader
                     }
                 }
             }
-            if (ignored.isNotEmpty() || search.isEmpty()) item(key = "ignored") { Heading("Ignored folders") }
-            if (ignored.isEmpty() && search.isEmpty()) item(key = "none") {
-                Box(Modifier.animateItem().padding(horizontal = 16.dp, vertical = 8.dp)) { Small("None") }
+            if (search.isEmpty()) item(key = "ignored") {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 10.dp).clickable { ignoredOnly = true }.heightIn(min = 56.dp).padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.FolderOff, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Ignored folders", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
+                    Small("${vm.ignored.size}")
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
-            items(ignored, key = { it.dir }) { f ->
-                FolderRow(f, imageLoader, Modifier.animateItem()) { TextButton(onClick = { vm.unignore(f.dir) }) { Text("Remove") } }
+            // A search here finds ignored folders too.
+            if (search.isNotEmpty() && ignored.isNotEmpty()) {
+                item(key = "ignored heading") { Heading("Ignored folders") }
+                items(ignored, key = { it.dir }) { f -> IgnoredRow(f, imageLoader, Modifier.animateItem()) { vm.unignore(f.dir) } }
             }
             if (ignored.isEmpty() && others.isEmpty() && search.isNotEmpty()) item(key = "no match") {
                 Box(Modifier.padding(16.dp)) { Small("No matches") }
             }
-            if (others.isNotEmpty()) item(key = "others") { Heading("Other folders", Modifier.animateItem()) }
+            if (others.isNotEmpty()) item(key = "others") { Heading(if (search.isEmpty()) "Folders" else "Other folders", Modifier.animateItem()) }
             items(others, key = { it.dir }) { f ->
                 FolderRow(f, imageLoader, Modifier.animateItem()) { TextButton(onClick = { vm.ignore(f.dir) }) { Text("Ignore") } }
             }
@@ -169,10 +196,7 @@ private fun AutoDeleteSetting() {
             Modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = change).padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(Modifier.weight(1f).padding(end = 12.dp)) {
-                Text("Auto-delete new ones", style = MaterialTheme.typography.bodyMedium)
-                Small("Goes to the trash right after it's taken", maxLines = 2)
-            }
+            Text("Auto-delete", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f).padding(end = 12.dp))
             Switch(on, onCheckedChange = null)
         }
     }
@@ -180,7 +204,7 @@ private fun AutoDeleteSetting() {
     if (askAccess) AlertDialog(
         onDismissRequest = { askAccess = false },
         title = { Text("Allow all files access") },
-        text = { Text("Android needs this to delete screenshots without asking each time.") },
+        text = { Text("Required to delete screenshots without asking each time.") },
         confirmButton = {
             TextButton(onClick = {
                 askAccess = false
@@ -197,6 +221,11 @@ private fun Heading(text: String, modifier: Modifier = Modifier) {
         text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary,
         modifier = modifier.padding(start = 16.dp, top = 14.dp, bottom = 4.dp),
     )
+}
+
+@Composable
+private fun IgnoredRow(folder: Folder, imageLoader: ImageLoader, modifier: Modifier, onRemove: () -> Unit) {
+    FolderRow(folder, imageLoader, modifier) { TextButton(onClick = onRemove) { Text("Remove") } }
 }
 
 @Composable
