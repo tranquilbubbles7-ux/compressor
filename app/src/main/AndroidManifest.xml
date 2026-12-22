@@ -21,6 +21,12 @@
     <!-- Shows how far that search is, and what it found once done. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Optional, for deleting new lock screen screenshots by itself: Android only allows that without asking with
+         "All files access" (you switch it on in Android's settings). -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:ignore="ScopedStorage" />
+    <!-- Starts watching for those again after the phone restarts. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
     <!-- Lets the app find the gallery apps that can pick photos/videos. -->
     <queries>
         <intent>
@@ -69,6 +75,13 @@
         </activity>
         <receiver android:name=".InstallResultReceiver" android:exported="false" />
         <receiver android:name=".CancelScanReceiver" android:exported="false" />
+        <receiver android:name=".AutoDeleteStarter" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <service android:name=".AutoDeleteService" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
         <!-- The text reading library (ML Kit) reports usage statistics to Google. Without the list of places to send
              them, nothing is sent. -->
         <service

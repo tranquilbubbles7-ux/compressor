@@ -1,6 +1,16 @@
 package app.compressor.ui
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -27,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -39,11 +51,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
+import app.compressor.AutoDelete
 import app.compressor.DuplicatesViewModel
 import app.compressor.LibraryItem
 import app.compressor.formatSize
@@ -88,6 +103,7 @@ internal fun ScanOptionsScreen(vm: DuplicatesViewModel, imageLoader: ImageLoader
         // Its place is kept free, so nothing moves when it comes and goes.
         Box(Modifier.fillMaxWidth().height(4.dp)) { if (vm.scanning) ProgressBar(progress = { vm.progress }, modifier = Modifier.fillMaxWidth()) }
         LazyColumn(contentPadding = PaddingValues(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 16.dp), modifier = Modifier.fillMaxSize()) {
+            if (search.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) item(key = "auto delete") { AutoDeleteSetting() }
             if (search.isEmpty()) item(key = "scan data") {
                 Column {
                     Heading("Saved scan results")
@@ -123,6 +139,55 @@ internal fun ScanOptionsScreen(vm: DuplicatesViewModel, imageLoader: ImageLoader
         text = { Text("The next Similar and Lock screen scans will read every file again.") },
         confirmButton = { TextButton(onClick = { confirmClear = false; vm.clearScanData() }) { Text("Clear") } },
         dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+    )
+}
+
+/** The switch for deleting new lock screen screenshots by itself, which first needs "All files access". */
+@RequiresApi(Build.VERSION_CODES.R)
+@Composable
+private fun AutoDeleteSetting() {
+    val context = LocalContext.current
+    var on by remember { mutableStateOf(AutoDelete.isOn(context)) }
+    var askAccess by remember { mutableStateOf(false) }
+    // For the notification saying a screenshot was deleted; it works without.
+    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    fun set(value: Boolean) {
+        AutoDelete.setOn(context, value)
+        on = value
+        if (value && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+    val access = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        if (Environment.isExternalStorageManager()) set(true)
+    }
+    val change = { value: Boolean -> if (value && !Environment.isExternalStorageManager()) askAccess = true else set(value) }
+
+    Column {
+        Heading("Lock screen screenshots")
+        Row(
+            Modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = change).padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("Auto-delete new ones", style = MaterialTheme.typography.bodyMedium)
+                Small("Goes to the trash right after it's taken", maxLines = 2)
+            }
+            Switch(on, onCheckedChange = null)
+        }
+    }
+
+    if (askAccess) AlertDialog(
+        onDismissRequest = { askAccess = false },
+        title = { Text("Allow all files access") },
+        text = { Text("Android needs this to delete screenshots without asking each time.") },
+        confirmButton = {
+            TextButton(onClick = {
+                askAccess = false
+                access.launch(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${context.packageName}")))
+            }) { Text("Open settings") }
+        },
+        dismissButton = { TextButton(onClick = { askAccess = false }) { Text("Cancel") } },
     )
 }
 

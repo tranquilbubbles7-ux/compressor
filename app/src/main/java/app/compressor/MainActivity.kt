@@ -36,6 +36,8 @@ import app.compressor.ui.HomeScreen
 import app.compressor.ui.PickerScreen
 import app.compressor.ui.TrashScreen
 
+internal const val ACTION_OPEN_TRASH = "app.compressor.OPEN_TRASH"
+
 class MainActivity : ComponentActivity() {
 
     private val vm: CompressorViewModel by viewModels()
@@ -50,6 +52,8 @@ class MainActivity : ComponentActivity() {
     private var shares by mutableIntStateOf(0)
     /** Counts taps on the search's notification, which opens the duplicates. */
     private var openDuplicates by mutableIntStateOf(0)
+    /** Counts taps on the notification of auto-deleted screenshots, which opens the trash. */
+    private var openTrash by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -61,6 +65,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) {
             handleShare(intent)
             if (intent.action == ScanService.ACTION_OPEN_DUPLICATES) openDuplicates++
+            if (intent.action == ACTION_OPEN_TRASH) openTrash++
         }
 
         val imageLoader = ImageLoader.Builder(this)
@@ -85,6 +90,9 @@ class MainActivity : ComponentActivity() {
                 }
                 LaunchedEffect(openDuplicates) {
                     if (openDuplicates > 0) { compareId = null; picking = null; showTrash = false; showDuplicates = true }
+                }
+                LaunchedEffect(openTrash) {
+                    if (openTrash > 0) { compareId = null; picking = null; showDuplicates = false; showTrash = true }
                 }
                 val running = vm.isRunning
                 LaunchedEffect(running) {
@@ -132,6 +140,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         if (handleShare(intent)) shares++
         if (intent.action == ScanService.ACTION_OPEN_DUPLICATES) openDuplicates++
+        if (intent.action == ACTION_OPEN_TRASH) openTrash++
     }
 
     override fun onStart() {

@@ -12,6 +12,7 @@ import android.graphics.Rect
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -69,15 +70,7 @@ object RepeatedScreenshots {
                         async {
                             slots.withPermit {
                                 coroutineContext.ensureActive()
-                                val match = when (val bottom = readBottom(context, item)) {
-                                    null -> null
-                                    Bottom.Sideways -> false
-                                    is Bottom.Read -> try {
-                                        runCatching { saysChargingStopped(Tasks.await(recognizer.process(InputImage.fromBitmap(bottom.bitmap, 0))).text) }.getOrNull()
-                                    } finally {
-                                        bottom.bitmap.recycle()
-                                    }
-                                }
+                                val match = check(context, item, recognizer)
                                 // Files that couldn't be read are tried again next time.
                                 if (match != null) runCatching { store.save(item, match) }
                                 onProgress(done.incrementAndGet().toFloat() / todo.size)
@@ -96,6 +89,18 @@ object RepeatedScreenshots {
             else listOf(DuplicateGroup("repeated lock screen", all.sortedByDescending { it.date }, repeated = true))
         }
     }
+
+    /** Whether [item] is a lock screen screenshot; null if it can't be read. Not for the main thread. */
+    internal fun check(context: Context, item: LibraryItem, recognizer: TextRecognizer): Boolean? =
+        when (val bottom = readBottom(context, item)) {
+            null -> null
+            Bottom.Sideways -> false
+            is Bottom.Read -> try {
+                runCatching { saysChargingStopped(Tasks.await(recognizer.process(InputImage.fromBitmap(bottom.bitmap, 0))).text) }.getOrNull()
+            } finally {
+                bottom.bitmap.recycle()
+            }
+        }
 
     private sealed interface Bottom {
         class Read(val bitmap: Bitmap) : Bottom

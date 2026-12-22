@@ -1,6 +1,7 @@
 package app.compressor
 
 import android.app.Application
+import android.os.Build
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 
@@ -10,4 +11,9 @@ import androidx.lifecycle.ViewModelStoreOwner
  */
 class CompressorApp : Application(), ViewModelStoreOwner {
     override val viewModelStore = ViewModelStore()
+
+    override fun onCreate() {
+        super.onCreate()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) AutoDelete.start(this)
+    }
 }

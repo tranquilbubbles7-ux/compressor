@@ -29,6 +29,8 @@ installing it updates the app in place and keeps your saved total and settings.
 - The **Lock screen** tab finds the lock screen screenshots some phones take by themselves when charging stops to
   protect the battery, by reading the "Charging stopped to protect battery" line on them. *Select all* ticks them all,
   and *See all* lets you untick any worth keeping before deleting.
+  To have new ones deleted by themselves, turn on *Auto-delete new ones* in the scan options (the gear icon). It needs
+  "All files access", and moves each one to the trash seconds after it's taken.
 - The **trash** icon at the top of the main screen shows the files Compressor moved to the trash, where you can
   restore them or delete them for good.
 - If a compressed file ends up *larger* than the original it is not saved and not counted.
