@@ -281,6 +281,40 @@ class CompressorViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** "Decide after": saves the waiting compressed file as a copy, leaving the original as it is. */
+    fun keepBoth(id: Long) {
+        if (isRunning) return
+        val e = find(id) ?: return
+        if (!e.awaitingChoice) return
+        isRunning = true
+        job = viewModelScope.launch {
+            try {
+                // Never stopped between saving the file and recording it.
+                withContext(NonCancellable) {
+                    val file = File(e.outputFile!!)
+                    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension) ?: e.mime
+                    val uri = saveCopy(getApplication(), e, file, mime)
+                    val counted = e.originalSize - e.compressedSize
+                    count(e, counted)
+                    update(id) { it.copy(awaitingChoice = false, savedUri = uri, countedSavings = counted, error = null) }
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (t: Throwable) {
+                update(id) { it.copy(error = "Couldn't save: ${t.message ?: t.javaClass.simpleName}") }
+            } finally {
+                isRunning = false
+            }
+        }
+    }
+
+    /** Saves [file] to the gallery as a new file (dated now) named after the original, marked as compressed. */
+    private suspend fun saveCopy(ctx: Application, e: MediaEntry, file: File, mime: String): Uri = withContext(Dispatchers.IO) {
+        val ext = if (mime == e.mime) e.name.substringAfterLast('.', file.extension) else file.extension
+        val name = "${ImageCompressor.baseName(e.name)}_compressed.$ext"
+        Gallery.save(ctx, file, name, mime, mime.startsWith("video/"), dateTakenMs = null)
+    }
+
     /**
      * Replaces [target] safely. Returns the session's copy of the untouched original, used for comparing, and the
      * gallery item the result now is.
@@ -439,12 +473,7 @@ class CompressorViewModel(app: Application) : AndroidViewModel(app) {
                         originalCopy = copy
                         uri
                     }
-                    else -> withContext(Dispatchers.IO) {
-                        // Keep original: a normal new file (dated now) named after the original, marked as compressed.
-                        val ext = if (mime == start.mime) start.name.substringAfterLast('.', file.extension) else file.extension
-                        val name = "${ImageCompressor.baseName(start.name)}_compressed.$ext"
-                        Gallery.save(ctx, file, name, mime, mime.startsWith("video/"), dateTakenMs = null)
-                    }
+                    else -> saveCopy(ctx, start, file, mime) // Keep original
                 }
                 val saved = start.originalSize - size
                 val written = gained && !defer

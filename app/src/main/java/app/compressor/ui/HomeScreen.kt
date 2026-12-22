@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -312,6 +313,7 @@ fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Lo
                     onRemove = { vm.remove(entry.id) },
                     onCompare = { onCompare(entry.id) },
                     onReplace = { replaceChosen(listOf(entry.id)) },
+                    onKeepBoth = { vm.keepBoth(entry.id) },
                     onDelete = { vm.deleteCompressed(entry.id) },
                 )
             }
@@ -438,7 +440,7 @@ private fun SettingsCard(
                 Text(
                     when (vm.saveMode) {
                         SaveMode.ASK ->
-                            "Compare first, then replace the original or discard the result."
+                            "Compare first, then replace the original, keep both or discard."
                         SaveMode.REPLACE ->
                             "Replaces the original. Keeps its name, folder and dates." + if (canManageMedia) "" else " Android asks each time."
                         SaveMode.COPY ->
@@ -560,6 +562,7 @@ private fun SettingsCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ItemRow(
     entry: MediaEntry,
@@ -568,14 +571,15 @@ private fun ItemRow(
     onRemove: () -> Unit,
     onCompare: () -> Unit,
     onReplace: () -> Unit,
+    onKeepBoth: () -> Unit,
     onDelete: () -> Unit,
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         modifier = Modifier.fillMaxWidth().clickable(enabled = entry.hasResult, onClick = onCompare),
     ) {
-        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(60.dp).clip(RoundedCornerShape(8.dp))) {
+        Row(Modifier.padding(start = 10.dp, top = 10.dp, bottom = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(56.dp).clip(RoundedCornerShape(8.dp))) {
                 AsyncImage(
                     model = entry.uri, imageLoader = imageLoader, contentDescription = null,
                     contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
@@ -591,7 +595,7 @@ private fun ItemRow(
                     Icon(Icons.Filled.PlayCircle, null, tint = Color.White, modifier = Modifier.align(Alignment.Center).size(24.dp))
                 }
             }
-            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Column(Modifier.weight(1f).padding(start = 10.dp, end = 2.dp)) {
                 Text(entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
                 when (entry.status) {
                     ItemStatus.PENDING -> Muted("${formatSize(entry.originalSize)} · waiting")
@@ -607,7 +611,7 @@ private fun ItemRow(
                     ItemStatus.DONE -> {
                         Muted(
                             "${formatSize(entry.originalSize)} → ${formatSize(entry.compressedSize)}" +
-                                if (entry.replaced) " · original replaced" else ""
+                                if (entry.replaced) " · original replaced" else if (entry.savedUri != null) " · both kept" else ""
                         )
                         Text(
                             (if (entry.awaitingChoice) "Saves " else "Saved ") +
@@ -617,11 +621,16 @@ private fun ItemRow(
                         entry.error?.let { Text(it, color = ErrorRed, style = MaterialTheme.typography.bodySmall) } // a failed replace
                         if (entry.awaitingChoice) {
                             Spacer(Modifier.height(6.dp))
-                            FilledTonalButton(
-                                onClick = onReplace, enabled = canEdit,
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                                modifier = Modifier.height(32.dp),
-                            ) { Text("Replace original", style = MaterialTheme.typography.labelLarge) }
+                            // On a narrow screen or with large text, the second button goes below instead of being cut off.
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val padding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                FilledTonalButton(onClick = onReplace, enabled = canEdit, contentPadding = padding, modifier = Modifier.height(32.dp)) {
+                                    Text("Replace original", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                }
+                                OutlinedButton(onClick = onKeepBoth, enabled = canEdit, contentPadding = padding, modifier = Modifier.height(32.dp)) {
+                                    Text("Keep both", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                }
+                            }
                         }
                     }
                     ItemStatus.NO_GAIN -> {
@@ -638,10 +647,13 @@ private fun ItemRow(
                 }
             }
             if (entry.hasResult) {
-                IconButton(onClick = onCompare) { Icon(Icons.Filled.Compare, "Compare") }
-                if (entry.canDelete) {
-                    IconButton(onClick = onDelete, enabled = canEdit) {
-                        Icon(Icons.Filled.Delete, "Delete compressed version", tint = ErrorRed)
+                // One above the other, which leaves the width to the buttons beside them.
+                Column {
+                    IconButton(onClick = onCompare) { Icon(Icons.Filled.Compare, "Compare") }
+                    if (entry.canDelete) {
+                        IconButton(onClick = onDelete, enabled = canEdit) {
+                            Icon(Icons.Filled.Delete, "Delete compressed version", tint = ErrorRed)
+                        }
                     }
                 }
             } else if (canEdit) {

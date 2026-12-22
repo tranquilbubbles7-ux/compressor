@@ -3,7 +3,6 @@
 package app.compressor.ui
 
 import android.net.Uri
-import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -93,7 +92,10 @@ import app.compressor.LibraryItem
 import app.compressor.formatSize
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -185,6 +187,9 @@ fun ViewerScreen(
     }
 }
 
+/** A shorter wait than Android's usual 300 ms, so a single tap still feels quick. */
+private const val DOUBLE_TAP_MS = 200L
+
 @Composable
 private fun PhotoPage(uri: Uri, zoom: ZoomState, onTap: () -> Unit) {
     val context = LocalContext.current
@@ -216,8 +221,8 @@ private fun PhotoPage(uri: Uri, zoom: ZoomState, onTap: () -> Unit) {
 /**
  * Pinch zooms; one-finger drags pan only while zoomed, so the pager can swipe otherwise.
  *
- * [onTap] runs at once. With [doubleTapZoom], a second tap zooms and runs it again, so it must be something that
- * running twice undoes, like showing and hiding the controls.
+ * With [doubleTapZoom], a second tap zooms instead, and [onTap] doesn't run at all, so what it toggles stays as it was.
+ * It therefore waits [DOUBLE_TAP_MS] for that second tap; without [doubleTapZoom] it runs at once.
  */
 @Composable
 private fun Modifier.viewerZoom(zoom: ZoomState, doubleTapZoom: Boolean = true, onTap: () -> Unit): Modifier {
@@ -248,17 +253,23 @@ private fun Modifier.viewerZoom(zoom: ZoomState, doubleTapZoom: Boolean = true, 
                 detectTapGestures(onTap = { tap() })
                 return@pointerInput
             }
-            var pressed = 0L
-            var lastTap: Long? = null
-            detectTapGestures(
-                onPress = { pressed = SystemClock.uptimeMillis() },
-                onTap = { at ->
-                    tap()
-                    val second = lastTap?.let { pressed - it < viewConfiguration.doubleTapTimeoutMillis } == true
-                    if (second) zoom.doubleTap(at)
-                    lastTap = if (second) null else SystemClock.uptimeMillis()
-                },
-            )
+            coroutineScope {
+                var waiting: Job? = null
+                var second = false
+                detectTapGestures(
+                    onPress = {
+                        second = waiting?.isActive == true
+                        if (second) waiting?.cancel()
+                    },
+                    onTap = { at ->
+                        if (second) zoom.doubleTap(at)
+                        else waiting = launch {
+                            delay(DOUBLE_TAP_MS)
+                            tap()
+                        }
+                    },
+                )
+            }
         }
 }
 
