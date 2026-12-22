@@ -613,6 +613,7 @@ private fun ItemRow(
                             "${formatSize(entry.originalSize)} → ${formatSize(entry.compressedSize)}" +
                                 if (entry.replaced) " · original replaced" else if (entry.savedUri != null) " · both kept" else ""
                         )
+                        Resolution(entry)
                         Text(
                             (if (entry.awaitingChoice) "Saves " else "Saved ") +
                                 "${formatSize(entry.savedBytes)} (${formatPercent(entry.savedPercent)})",
@@ -627,7 +628,7 @@ private fun ItemRow(
                                 FilledTonalButton(onClick = onReplace, enabled = canEdit, contentPadding = padding, modifier = Modifier.height(32.dp)) {
                                     Text("Replace original", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                                 }
-                                OutlinedButton(onClick = onKeepBoth, enabled = canEdit, contentPadding = padding, modifier = Modifier.height(32.dp)) {
+                                FilledTonalButton(onClick = onKeepBoth, enabled = canEdit, contentPadding = padding, modifier = Modifier.height(32.dp)) {
                                     Text("Keep both", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                                 }
                             }
@@ -635,6 +636,7 @@ private fun ItemRow(
                     }
                     ItemStatus.NO_GAIN -> {
                         Muted("${formatSize(entry.originalSize)} → ${formatSize(entry.compressedSize)}")
+                        Resolution(entry)
                         Text(
                             "Already small, not saved",
                             color = WarnAmber, style = MaterialTheme.typography.bodySmall,
@@ -661,6 +663,12 @@ private fun ItemRow(
             }
         }
     }
+}
+
+/** The size in pixels before and after, on the line under the change in file size. */
+@Composable
+private fun Resolution(entry: MediaEntry) {
+    resolutionChange(entry)?.let { Muted(it) }
 }
 
 @Composable

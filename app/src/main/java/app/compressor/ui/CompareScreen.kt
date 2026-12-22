@@ -2,10 +2,12 @@
 
 package app.compressor.ui
 
+import android.app.Activity
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.net.Uri
 import android.view.TextureView
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -16,6 +18,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -23,13 +30,11 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Compare
@@ -62,6 +67,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -71,11 +77,14 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -83,6 +92,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.media3.common.MediaItem
@@ -99,6 +111,9 @@ import app.compressor.MediaKind
 import app.compressor.formatSize
 import app.compressor.formatPercent
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -148,22 +163,83 @@ class ZoomState {
     }
 }
 
-internal fun Modifier.zoomInput(state: ZoomState) = this
+/** A shorter wait than Android's usual 300 ms, so a single tap still feels quick. */
+private const val DOUBLE_TAP_MS = 200L
+
+/**
+ * Taps and double-taps, where a double-tap doesn't run [onTap] at all, so what it toggles stays as it was. [onTap]
+ * therefore waits [DOUBLE_TAP_MS] for that second tap.
+ */
+internal suspend fun PointerInputScope.detectTapKeepingState(onTap: () -> Unit, onDoubleTap: (Offset) -> Unit) = coroutineScope {
+    var waiting: Job? = null
+    var second = false
+    detectTapGestures(
+        onPress = {
+            second = waiting?.isActive == true
+            if (second) waiting?.cancel()
+        },
+        onTap = { at ->
+            if (second) onDoubleTap(at)
+            else waiting = launch {
+                delay(DOUBLE_TAP_MS)
+                onTap()
+            }
+        },
+    )
+}
+
+private fun Modifier.zoomInput(state: ZoomState, onTap: () -> Unit) = this
     .onSizeChanged { state.size = it }
     .pointerInput(state) { detectTransformGestures { c, pan, zoom, _ -> state.transform(c, pan, zoom) } }
-    .pointerInput(state) { detectTapGestures(onDoubleTap = { state.doubleTap(it) }) }
+    .pointerInput(state) { detectTapKeepingState(onTap) { state.doubleTap(it) } }
 
+/** "4000×3000 → 2000×1500", once known. */
+internal fun resolutionChange(entry: MediaEntry): String? =
+    if (entry.originalWidth <= 0 || entry.outputWidth <= 0) null
+    else "${entry.originalWidth}×${entry.originalHeight} → ${entry.outputWidth}×${entry.outputHeight}"
+
+/**
+ * Whether the bars and labels are showing, and how a tap on the picture changes that. [fade] goes from 1 to 0 as they
+ * are hidden; they keep their place, so the picture doesn't move.
+ */
+private class Bars(val shown: Boolean, val fade: Float, val toggle: () -> Unit)
+
+/** A bar that can be faded away. Its buttons don't work then: a tap there brings the bars back. */
+@Composable
+private fun Hideable(bars: Bars, content: @Composable () -> Unit) {
+    Box {
+        Box(Modifier.alpha(bars.fade)) { content() }
+        if (!bars.shown) Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { bars.toggle() } })
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CompareScreen(entry: MediaEntry, onBack: () -> Unit) {
     var sideBySide by rememberSaveable { mutableStateOf(false) }
     var showHelp by remember { mutableStateOf(false) }
     val zoom = remember { ZoomState() }
+    var shown by rememberSaveable { mutableStateOf(true) }
+    val fade by animateFloatAsState(if (shown) 1f else 0f, label = "bars")
+    // The tap code starts once and keeps the function it was given, so this one reads the current value itself.
+    val bars = Bars(shown, fade, remember { { shown = !shown } })
 
-    Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
+    // Android's own status and navigation bars go away too.
+    val view = LocalView.current
+    DisposableEffect(shown) {
+        val window = (view.context as? Activity)?.window
+        val system = window?.let { WindowCompat.getInsetsController(it, view) }
+        system?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (!shown) system?.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose { system?.show(WindowInsetsCompat.Type.systemBars()) }
+    }
+
+    // Turns black with the bars, so nothing shows where they were.
+    Surface(color = lerp(Color.Black, MaterialTheme.colorScheme.surface, fade), contentColor = MaterialTheme.colorScheme.onSurface, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             // Compact header: back, name + savings, view mode, help.
-            Row(
-                Modifier.fillMaxWidth().statusBarsPadding().height(52.dp).padding(end = 4.dp),
+            Hideable(bars) { Row(
+                Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility).height(60.dp).padding(end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") }
@@ -177,19 +253,27 @@ fun CompareScreen(entry: MediaEntry, onBack: () -> Unit) {
                         color = if (gained) SavedColor else WarnAmber,
                         maxLines = 1,
                     )
+                    resolutionChange(entry)?.let {
+                        Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    }
                 }
                 ModeButton(Icons.Filled.Compare, "Slider", selected = !sideBySide) { sideBySide = false }
                 ModeButton(Icons.Filled.ViewAgenda, "Side by side", selected = sideBySide) { sideBySide = true }
                 IconButton(onClick = { showHelp = true }) { Icon(Icons.AutoMirrored.Outlined.HelpOutline, "Help") }
-            }
+            } }
             // Black all the way down; the inset keeps content clear of the gesture bar without a visible bar.
-            Box(Modifier.weight(1f).fillMaxWidth().background(Color.Black).navigationBarsPadding()) {
+            // A tap on the picture or around it hides or shows everything but the comparison.
+            Box(
+                Modifier.weight(1f).fillMaxWidth().background(Color.Black)
+                    .pointerInput(Unit) { detectTapGestures { bars.toggle() } }
+                    .windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility),
+            ) {
                 when (entry.kind) {
-                    MediaKind.IMAGE -> ImageCompare(entry, sideBySide, zoom)
-                    MediaKind.VIDEO -> VideoCompare(entry, sideBySide, zoom)
-                    MediaKind.GIF -> GifCompare(entry, sideBySide, zoom)
+                    MediaKind.IMAGE -> ImageCompare(entry, sideBySide, zoom, bars)
+                    MediaKind.VIDEO -> VideoCompare(entry, sideBySide, zoom, bars)
+                    MediaKind.GIF -> GifCompare(entry, sideBySide, zoom, bars)
                 }
-                if (zoom.scale > 1.01f) {
+                if (zoom.scale > 1.01f && bars.shown) {
                     Surface(
                         onClick = zoom::reset,
                         shape = RoundedCornerShape(50),
@@ -247,6 +331,7 @@ private fun HelpDialog(entry: MediaEntry, onDismiss: () -> Unit) {
                 HelpLine(Icons.Filled.Compare, "Slider: original left, compressed right")
                 HelpLine(Icons.Filled.ViewAgenda, "Side by side")
                 Text("• Pinch or double-tap to zoom")
+                Text("• Tap to hide or show the bars")
                 Text("• Tap 2.5× to reset zoom")
                 if (entry.kind == MediaKind.VIDEO) {
                     Text("• Tap 1× for slow motion")
@@ -268,7 +353,7 @@ private fun HelpLine(icon: androidx.compose.ui.graphics.vector.ImageVector, text
 // ---------------------------------------------------------------- Images
 
 @Composable
-private fun ImageCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState) {
+private fun ImageCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState, bars: Bars) {
     val context = LocalContext.current
     var pair by remember(entry.id) { mutableStateOf<Pair<ImageBitmap, ImageBitmap>?>(null) }
     var error by remember(entry.id) { mutableStateOf<String?>(null) }
@@ -290,11 +375,11 @@ private fun ImageCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
         error != null -> Text(error!!, color = ErrorRed, modifier = Modifier.padding(16.dp))
         p == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
         sideBySide -> SideBySide(
-            zoom, p.first.width.toFloat() / p.first.height,
+            zoom, p.first.width.toFloat() / p.first.height, bars,
             first = { ZoomedImage(p.first, zoom) },
             second = { ZoomedImage(p.second, zoom) },
         )
-        else -> SliderCompare(zoom) { divider ->
+        else -> SliderCompare(zoom, bars) { divider ->
             ZoomedImage(p.first, zoom)
             Box(Modifier.fillMaxSize().drawWithContent { clipRect(left = size.width * divider) { this@drawWithContent.drawContent() } }) {
                 ZoomedImage(p.second, zoom)
@@ -308,7 +393,7 @@ private fun ImageCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
  * to scrub through them together.
  */
 @Composable
-private fun GifCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState) {
+private fun GifCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState, bars: Bars) {
     val context = LocalContext.current
     var pair by remember(entry.id) { mutableStateOf<Pair<GifFrames, GifFrames>?>(null) }
     var full by remember(entry.id) { mutableStateOf<Pair<FullFrames?, FullFrames?>?>(null) }
@@ -363,9 +448,9 @@ private fun GifCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState) 
             Column(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     if (sideBySide) {
-                        SideBySide(zoom, aspect, first = { ZoomedImage(fa, zoom) }, second = { ZoomedImage(fb, zoom) })
+                        SideBySide(zoom, aspect, bars, first = { ZoomedImage(fa, zoom) }, second = { ZoomedImage(fb, zoom) })
                     } else {
-                        SliderCompare(zoom) { divider ->
+                        SliderCompare(zoom, bars) { divider ->
                             ZoomedImage(fa, zoom)
                             Box(Modifier.fillMaxSize().drawWithContent { clipRect(left = size.width * divider) { this@drawWithContent.drawContent() } }) {
                                 ZoomedImage(fb, zoom)
@@ -373,7 +458,7 @@ private fun GifCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState) 
                         }
                     }
                 }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Hideable(bars) { Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { playing = !playing }) {
                         Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pause" else "Play", tint = Color.White)
                     }
@@ -388,7 +473,7 @@ private fun GifCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState) 
                         color = Color.White, style = MaterialTheme.typography.labelMedium,
                         modifier = Modifier.padding(start = 8.dp, end = 4.dp),
                     )
-                }
+                } }
             }
         }
     }
@@ -434,16 +519,16 @@ internal fun ZoomedImage(bitmap: ImageBitmap, zoom: ZoomState) {
 
 /** One pane: [content] stacked under a draggable divider; left of the line is original, right is compressed. */
 @Composable
-private fun SliderCompare(zoom: ZoomState, content: @Composable BoxScope.(divider: Float) -> Unit) {
+private fun SliderCompare(zoom: ZoomState, bars: Bars, content: @Composable BoxScope.(divider: Float) -> Unit) {
     var divider by rememberSaveable { mutableFloatStateOf(0.5f) }
     var width by remember { mutableFloatStateOf(1f) }
     val density = LocalDensity.current
     val handleWidth = 48.dp
     Box(Modifier.fillMaxSize().clipToBounds().onSizeChanged { width = it.width.toFloat() }) {
         content(divider)
-        Box(Modifier.matchParentSize().zoomInput(zoom))
-        Label("Original", Modifier.align(Alignment.TopStart))
-        Label("Compressed", Modifier.align(Alignment.TopEnd))
+        Box(Modifier.matchParentSize().zoomInput(zoom, bars.toggle))
+        Label("Original", Modifier.align(Alignment.TopStart).alpha(bars.fade))
+        Label("Compressed", Modifier.align(Alignment.TopEnd).alpha(bars.fade))
         val handlePx = with(density) { handleWidth.toPx() }
         Box(
             Modifier
@@ -481,7 +566,7 @@ private fun SliderCompare(zoom: ZoomState, content: @Composable BoxScope.(divide
  * covers both panes, so a pinch can start with a finger on each. [aspect] is the picture's width/height.
  */
 @Composable
-private fun SideBySide(zoom: ZoomState, aspect: Float, first: @Composable () -> Unit, second: @Composable () -> Unit) {
+private fun SideBySide(zoom: ZoomState, aspect: Float, bars: Bars, first: @Composable () -> Unit, second: @Composable () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         val a = if (aspect > 0f) aspect else 16f / 9f
         val sideways = a < 1f
@@ -513,7 +598,7 @@ private fun SideBySide(zoom: ZoomState, aspect: Float, first: @Composable () -> 
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             val pairW = if (sideways) paneW * 2 + gap else paneW
             Box(Modifier.width(pairW).height(labelSpace), contentAlignment = Alignment.BottomStart) {
-                Label("Original", Modifier)
+                Label("Original", Modifier.alpha(bars.fade))
             }
             Box {
                 if (sideways) {
@@ -534,12 +619,12 @@ private fun SideBySide(zoom: ZoomState, aspect: Float, first: @Composable () -> 
                             detectTransformGestures { c, pan, z, _ -> zoom.transform(toPane(c), pan, z) }
                         }
                         .pointerInput(zoom, sideways, step) {
-                            detectTapGestures(onDoubleTap = { zoom.doubleTap(toPane(it)) })
+                            detectTapKeepingState(bars.toggle) { zoom.doubleTap(toPane(it)) }
                         },
                 )
             }
             Box(Modifier.width(pairW).height(labelSpace), contentAlignment = if (sideways) Alignment.TopEnd else Alignment.TopStart) {
-                Label("Compressed", Modifier)
+                Label("Compressed", Modifier.alpha(bars.fade))
             }
         }
     }
@@ -561,7 +646,7 @@ private fun Label(text: String, modifier: Modifier) {
 // ---------------------------------------------------------------- Videos
 
 @Composable
-private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState) {
+private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState, bars: Bars) {
     val context = LocalContext.current
     val original = remember(entry.id) {
         ExoPlayer.Builder(context).build().apply {
@@ -627,6 +712,12 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
         }
     }
 
+    // Plays by itself, once both are ready so they start together.
+    LaunchedEffect(entry.id) {
+        while (original.playbackState != Player.STATE_READY || compressed.playbackState != Player.STATE_READY) delay(20)
+        setPlaying(true)
+    }
+
     // Leaving the app must not leave the video playing.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { if (playing) setPlaying(false) }
 
@@ -635,18 +726,18 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (sideBySide) {
                 SideBySide(
-                    zoom, aspect,
+                    zoom, aspect, bars,
                     first = { VideoSurface(original, aspect, zoom, clipLeft = null) },
                     second = { VideoSurface(compressed, aspect, zoom, clipLeft = null) },
                 )
             } else {
-                SliderCompare(zoom) { divider ->
+                SliderCompare(zoom, bars) { divider ->
                     VideoSurface(original, aspect, zoom, clipLeft = null)
                     VideoSurface(compressed, aspect, zoom, clipLeft = divider)
                 }
             }
         }
-        Row(
+        Hideable(bars) { Row(
             Modifier.fillMaxWidth().background(Color.Black).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -671,7 +762,7 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
                 original.playbackParameters = params
                 compressed.playbackParameters = params
             }) { Text(if (speed == 1f) "1×" else "${speed}×") }
-        }
+        } }
         Spacer(Modifier.height(2.dp))
     }
 }

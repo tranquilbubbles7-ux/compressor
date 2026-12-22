@@ -2,7 +2,11 @@
 
 package app.compressor.ui
 
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.provider.MediaStore
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -79,6 +83,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.media3.common.MediaItem
@@ -92,10 +97,7 @@ import app.compressor.LibraryItem
 import app.compressor.formatSize
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -143,6 +145,7 @@ fun ViewerScreen(
         }
 
         val item = items[pager.currentPage]
+        val resolution = resolutionOf(item)
         val isSelected = item.uri in selected
         AnimatedVisibility(visible = chrome, enter = fadeIn(), exit = fadeOut()) {
             Row(
@@ -160,7 +163,7 @@ fun ViewerScreen(
                 Column(Modifier.weight(1f)) {
                     Text(item.name, color = Color.White, style = MaterialTheme.typography.titleSmall, maxLines = if (details) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        "${pixels(item)?.let { "$it · " }.orEmpty()}${formatSize(item.size)} · ${pager.currentPage + 1} of ${items.size}",
+                        "${resolution?.let { "$it | " }.orEmpty()}${formatSize(item.size)} · ${pager.currentPage + 1} of ${items.size}",
                         color = Color.White.copy(alpha = 0.75f),
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -187,8 +190,48 @@ fun ViewerScreen(
     }
 }
 
-/** A shorter wait than Android's usual 300 ms, so a single tap still feels quick. */
-private const val DOUBLE_TAP_MS = 200L
+/** The size in pixels of [item] as it is shown, for photos, videos and GIFs; null while unknown. */
+@Composable
+private fun resolutionOf(item: LibraryItem): String? {
+    val context = LocalContext.current
+    var size by remember(item.uri) { mutableStateOf(pixels(item)) }
+    LaunchedEffect(item.uri) {
+        if (size == null) size = withContext(Dispatchers.IO) { readResolution(context, item) }
+    }
+    return size
+}
+
+private fun readResolution(context: Context, item: LibraryItem): String? {
+    fun text(w: Int, h: Int, turned: Boolean) = if (w <= 0 || h <= 0) null else if (turned) "$h×$w" else "$w×$h"
+    // Android's list of files knows it already.
+    runCatching {
+        val cols = arrayOf(MediaStore.MediaColumns.WIDTH, MediaStore.MediaColumns.HEIGHT, MediaStore.MediaColumns.ORIENTATION)
+        context.contentResolver.query(item.uri, cols, null, null, null)?.use { c ->
+            if (c.moveToFirst()) text(c.getInt(0), c.getInt(1), c.getInt(2) % 180 != 0) else null
+        }
+    }.getOrNull()?.let { return it }
+    // Not listed there (or not for this file): read it from the file.
+    return runCatching {
+        if (item.durationMs > 0) {
+            val r = MediaMetadataRetriever()
+            try {
+                r.setDataSource(context, item.uri)
+                fun number(key: Int) = r.extractMetadata(key)?.toIntOrNull() ?: 0
+                text(
+                    number(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH), number(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT),
+                    number(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) % 180 != 0,
+                )
+            } finally {
+                r.release()
+            }
+        } else {
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(item.uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+            val turned = context.contentResolver.openInputStream(item.uri)?.use { ExifInterface(it).rotationDegrees % 180 != 0 } == true
+            text(options.outWidth, options.outHeight, turned)
+        }
+    }.getOrNull()
+}
 
 @Composable
 private fun PhotoPage(uri: Uri, zoom: ZoomState, onTap: () -> Unit) {
@@ -222,7 +265,7 @@ private fun PhotoPage(uri: Uri, zoom: ZoomState, onTap: () -> Unit) {
  * Pinch zooms; one-finger drags pan only while zoomed, so the pager can swipe otherwise.
  *
  * With [doubleTapZoom], a second tap zooms instead, and [onTap] doesn't run at all, so what it toggles stays as it was.
- * It therefore waits [DOUBLE_TAP_MS] for that second tap; without [doubleTapZoom] it runs at once.
+ * It therefore waits briefly for that second tap; without [doubleTapZoom] it runs at once.
  */
 @Composable
 private fun Modifier.viewerZoom(zoom: ZoomState, doubleTapZoom: Boolean = true, onTap: () -> Unit): Modifier {
@@ -253,23 +296,7 @@ private fun Modifier.viewerZoom(zoom: ZoomState, doubleTapZoom: Boolean = true, 
                 detectTapGestures(onTap = { tap() })
                 return@pointerInput
             }
-            coroutineScope {
-                var waiting: Job? = null
-                var second = false
-                detectTapGestures(
-                    onPress = {
-                        second = waiting?.isActive == true
-                        if (second) waiting?.cancel()
-                    },
-                    onTap = { at ->
-                        if (second) zoom.doubleTap(at)
-                        else waiting = launch {
-                            delay(DOUBLE_TAP_MS)
-                            tap()
-                        }
-                    },
-                )
-            }
+            detectTapKeepingState(onTap = { tap() }, onDoubleTap = { zoom.doubleTap(it) })
         }
 }
 

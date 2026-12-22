@@ -22,7 +22,7 @@ installing it updates the app in place and keeps your saved total and settings.
 - **GIFs** can be saved as a smaller GIF, an animated **WebP** (much smaller, still loops) or an **MP4** (smallest,
   plays as a video). With Replace, a WebP or MP4 is saved in the GIF's folder with its date and the GIF goes to the trash.
 - Tap a finished item to **compare**: Slider (drag the line) or Side by side. Pinch to zoom, drag to pan,
-  double-tap to zoom in/out. Zoom stays synced between the two sides. Videos play in sync, with 0.5×/0.25× speed.
+  double-tap to zoom in/out. Zoom stays synced between the two sides; tap to hide everything but the comparison. Videos play in sync, with 0.5×/0.25× speed.
 - Each item shows MB saved and % reduced; the top card shows the all-time total (persisted, resettable).
 - **Find duplicates** (the copy icon at the top) lists exact copies and, in the **Similar** tab, the same photo or video saved in other sizes or
   qualities. Nothing is selected for you, *See in folder* shows what is around a file, and deleted files go to the trash.
