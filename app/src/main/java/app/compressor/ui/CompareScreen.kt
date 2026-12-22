@@ -63,6 +63,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -115,6 +116,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -685,15 +687,31 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
         }
     }
 
+
+    // Sound takes a moment to come out after it is started: the pictures wait for it, so that they go together.
+    suspend fun start() {
+        // Loaded first: after a jump it isn't at once, and its position would seem to move before it is heard.
+        while (sound.playbackState == Player.STATE_BUFFERING) delay(5)
+        sound.play()
+        if (sound.currentTracks.containsType(C.TRACK_TYPE_AUDIO)) {
+            val from = sound.currentPosition
+            withTimeoutOrNull(1000) { while (sound.currentPosition <= from) delay(5) }
+        }
+        original.play(); compressed.play()
+    }
+
+    val scope = rememberCoroutineScope()
+    var starting by remember { mutableStateOf<Job?>(null) }
     fun setPlaying(p: Boolean) {
         playing = p
+        starting?.cancel()
         if (!p) {
             original.pause(); compressed.pause(); sound.pause()
             compressed.seekTo(original.currentPosition)
         } else {
             compressed.seekTo(original.currentPosition)
             sound.seekTo(original.currentPosition)
-            original.play(); compressed.play(); sound.play()
+            starting = scope.launch { start() }
         }
     }
 
@@ -701,7 +719,9 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
     // differ slightly and they would drift further apart each time round: both are started over together.
     LaunchedEffect(entry.id) {
         suspend fun ready() {
-            while (original.playbackState != Player.STATE_READY || compressed.playbackState != Player.STATE_READY) delay(10)
+            while (original.playbackState != Player.STATE_READY || compressed.playbackState != Player.STATE_READY ||
+                sound.playbackState == Player.STATE_BUFFERING
+            ) delay(10)
         }
         var nudge = 1f
         while (true) {
@@ -710,17 +730,24 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
             var wanted = 1f
             if (playing && !seeking) {
                 if (original.playbackState == Player.STATE_ENDED) {
+                    // The sound comes out a little after the pictures: let it finish rather than cutting its end off.
+                    withTimeoutOrNull(500) { while (sound.isPlaying) delay(10) }
                     original.pause(); compressed.pause(); sound.pause()
                     original.seekTo(0); compressed.seekTo(0); sound.seekTo(0)
                     ready()
-                    if (playing) { original.play(); compressed.play(); sound.play() }
+                    if (playing) {
+                        starting?.cancel()
+                        starting = scope.launch { start() }
+                        starting?.join()
+                    }
                 } else if (original.isPlaying && compressed.playbackState != Player.STATE_ENDED) {
                     // A small gap is closed by playing a little slower or faster, which doesn't stutter as a seek does.
                     val ahead = compressed.currentPosition - original.currentPosition
                     if (abs(ahead) > 200) compressed.seekTo(original.currentPosition)
                     else if (abs(ahead) > 10) wanted = if (ahead > 0) 0.93f else 1.07f
-                    // A little off can't be heard; further off, it skips to where the pictures are.
-                    if (sound.isPlaying && abs(sound.currentPosition - original.currentPosition) > 150) sound.seekTo(original.currentPosition)
+                    // The sound is left to play: each jump is heard, and it always starts a little behind, so correcting
+                    // small gaps made it stutter. Only one that fell far behind (the phone was busy) is moved.
+                    if (sound.isPlaying && abs(sound.currentPosition - original.currentPosition) > 1000) sound.seekTo(original.currentPosition)
                 }
             }
             if (wanted != nudge || compressed.playbackParameters.speed != speed * wanted) {
@@ -731,9 +758,11 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
         }
     }
 
-    // Plays by itself, once both are ready so they start together.
+    // Plays by itself, once all are ready so they start together.
     LaunchedEffect(entry.id) {
-        while (original.playbackState != Player.STATE_READY || compressed.playbackState != Player.STATE_READY) delay(20)
+        while (original.playbackState != Player.STATE_READY || compressed.playbackState != Player.STATE_READY ||
+            sound.playbackState == Player.STATE_BUFFERING
+        ) delay(20)
         setPlaying(true)
     }
 

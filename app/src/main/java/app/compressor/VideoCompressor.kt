@@ -199,7 +199,7 @@ object VideoCompressor {
         // Since Android 12, phones raise a low bitrate to keep up a minimum quality, which can make a small video
         // bigger than it was. They don't do that at a constant bitrate, so such a result is encoded again that way.
         val expected = (bitrate + 128_000L) * info.durationMs / 8000
-        if (info.durationMs > 0 && outFile.length() > expected * 13 / 10) {
+        if (info.durationMs > 0 && (outFile.length() > expected * 13 / 10 || outFile.length() >= entry.originalSize)) {
             val constant = File(outDir, "${entry.id}_constant.mp4")
             try {
                 encode(constant, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
