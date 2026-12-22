@@ -74,7 +74,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -215,13 +214,13 @@ private fun PhotoPage(uri: Uri, zoom: ZoomState, onTap: () -> Unit) {
 }
 
 /**
- * Pinch zooms; one-finger drags pan only while zoomed, so the pager can swipe otherwise. Double-tap zooms.
+ * Pinch zooms; one-finger drags pan only while zoomed, so the pager can swipe otherwise.
  *
- * [onTap] normally waits until it is clear no second tap follows. With [instantTap] it runs at once, and again on a
- * second tap, so it must be something that running twice undoes, like showing and hiding the controls.
+ * [onTap] runs at once. With [doubleTapZoom], a second tap zooms and runs it again, so it must be something that
+ * running twice undoes, like showing and hiding the controls.
  */
 @Composable
-private fun Modifier.viewerZoom(zoom: ZoomState, instantTap: Boolean = false, onTap: () -> Unit): Modifier {
+private fun Modifier.viewerZoom(zoom: ZoomState, doubleTapZoom: Boolean = true, onTap: () -> Unit): Modifier {
     // The gesture code below starts once per page and would keep the first [onTap] it was given, with the values it
     // saw then (such as whether the controls were showing): it always calls the latest one instead.
     val tap by rememberUpdatedState(onTap)
@@ -245,8 +244,8 @@ private fun Modifier.viewerZoom(zoom: ZoomState, instantTap: Boolean = false, on
             }
         }
         .pointerInput(zoom) {
-            if (!instantTap) {
-                detectTapGestures(onTap = { tap() }, onDoubleTap = { zoom.doubleTap(it) })
+            if (!doubleTapZoom) {
+                detectTapGestures(onTap = { tap() })
                 return@pointerInput
             }
             var pressed = 0L
@@ -265,7 +264,7 @@ private fun Modifier.viewerZoom(zoom: ZoomState, instantTap: Boolean = false, on
 
 /**
  * A GIF that plays like a video: play/pause, step one frame back or forward, and scrub through it on the seek
- * bar. Pinch or double-tap to zoom. Frames are only decoded while it is the page on screen.
+ * bar. Pinch to zoom. Frames are only decoded while it is the page on screen.
  */
 @Composable
 private fun GifPage(uri: Uri, active: Boolean, zoom: ZoomState, controls: Boolean, onControls: (Boolean) -> Unit) {
@@ -312,19 +311,8 @@ private fun GifPage(uri: Uri, active: Boolean, zoom: ZoomState, controls: Boolea
             onControls(false)
         }
     }
-    // The buttons appear with the first tap, so for a moment they let taps through: a double-tap in the middle zooms
-    // instead of pressing Pause.
-    var buttonsReady by remember { mutableStateOf(false) }
-    val doubleTapMs = LocalViewConfiguration.current.doubleTapTimeoutMillis
-    LaunchedEffect(controls) {
-        buttonsReady = false
-        if (controls) {
-            delay(doubleTapMs)
-            buttonsReady = true
-        }
-    }
     Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().viewerZoom(zoom, instantTap = true) { onControls(!controls); touched++ }, contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().viewerZoom(zoom, doubleTapZoom = false) { onControls(!controls); touched++ }, contentAlignment = Alignment.Center) {
             ZoomedImage(fullOr(full, index, images.size, images[index]), zoom)
         }
         PlaybackOverlay(
@@ -340,7 +328,6 @@ private fun GifPage(uri: Uri, active: Boolean, zoom: ZoomState, controls: Boolea
             onScrub = { f -> scrub = f; index = g.frameAt((f * g.durationMs).toLong()); touched++ },
             onScrubEnd = { scrub = null },
             showMillis = g.durationMs < 60_000,
-            buttonsReady = buttonsReady,
         )
     }
 }
@@ -444,7 +431,6 @@ private fun PlaybackOverlay(
     onScrub: (Float) -> Unit,
     onScrubEnd: () -> Unit,
     showMillis: Boolean = false,
-    buttonsReady: Boolean = true,
 ) {
     AnimatedVisibility(visible = visible, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize()) {
@@ -453,9 +439,9 @@ private fun PlaybackOverlay(
                 horizontalArrangement = Arrangement.spacedBy(28.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                RoundButton(backIcon, backLabel, 48.dp, buttonsReady, onBack)
-                RoundButton(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pause" else "Play", 64.dp, buttonsReady, onPlayPause)
-                RoundButton(forwardIcon, forwardLabel, 48.dp, buttonsReady, onForward)
+                RoundButton(backIcon, backLabel, 48.dp, onBack)
+                RoundButton(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) "Pause" else "Play", 64.dp, onPlayPause)
+                RoundButton(forwardIcon, forwardLabel, 48.dp, onForward)
             }
             Column(
                 Modifier
@@ -509,13 +495,13 @@ internal fun ScrubBar(fraction: Float, onScrub: (Float) -> Unit, onScrubEnd: () 
 }
 
 @Composable
-private fun RoundButton(icon: ImageVector, label: String, size: Dp, ready: Boolean, onClick: () -> Unit) {
+private fun RoundButton(icon: ImageVector, label: String, size: Dp, onClick: () -> Unit) {
     Box(
         Modifier
             .size(size)
             .clip(CircleShape)
             .background(Color.Black.copy(alpha = 0.45f))
-            .then(if (ready) Modifier.clickable(onClick = onClick) else Modifier),
+            .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, label, tint = Color.White, modifier = Modifier.size(size * 0.55f))
