@@ -299,7 +299,8 @@ fun PickerScreen(
                     val q = query.text.trim()
                     val shownFolders = if (q.isEmpty()) folders else folders.filter { it.name.contains(q, ignoreCase = true) }
                     LazyVerticalGrid(
-                        state = key(largestAlbums) { rememberLazyGridState() }, // a new order starts at the top
+                        // A new order or search starts at the top, also once the search is deleted.
+                        state = key(largestAlbums, q) { rememberLazyGridState() },
                         columns = GridCells.Fixed(3),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
