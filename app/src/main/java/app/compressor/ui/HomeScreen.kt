@@ -55,6 +55,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -204,8 +205,8 @@ fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Lo
     val mediaPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { startCompress() }
     val listState = rememberLazyListState()
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
-    val onCompress = {
-        settingsOpen = false
+    var update by remember { mutableStateOf<UpdateChecker.Update?>(null) }
+    val proceed = {
         val location = android.Manifest.permission.ACCESS_MEDIA_LOCATION
         when {
             !Originals.hasReadPermission(context) -> mediaPermission.launch(Originals.READ_PERMISSIONS + location)
@@ -215,12 +216,42 @@ fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Lo
         }
     }
 
+    // For the notification showing how far compressing is while the app is in the background; asked for once.
+    val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { proceed() }
+    val onCompress = {
+        settingsOpen = false
+        val permission = android.Manifest.permission.POST_NOTIFICATIONS
+        val prefs = context.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE)
+        if (android.os.Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("asked_notifications", false) &&
+            context.checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            prefs.edit().putBoolean("asked_notifications", true).apply()
+            notifications.launch(permission)
+        } else {
+            proceed()
+        }
+    }
+
+    // Pulling the list down looks for an update.
+    var checking by remember { mutableStateOf(false) }
+    fun checkForUpdate() {
+        checking = true
+        scope.launch {
+            UpdateChecker.checkNow()
+                .onSuccess { found ->
+                    if (found == null) vm.message = "You're up to date"
+                    else { update = found; listState.animateScrollToItem(0) }
+                }
+                .onFailure { vm.message = "Couldn't check for updates" }
+            checking = false
+        }
+    }
+
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(vm.message) {
         vm.message?.let { snackbar.showSnackbar(it); vm.message = null }
     }
     var confirmReset by remember { mutableStateOf(false) }
-    var update by remember { mutableStateOf<UpdateChecker.Update?>(null) }
     // Check whenever the app comes back to the foreground (not just on a cold start), at most once a minute.
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle) {
@@ -288,9 +319,10 @@ fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Lo
             )
         },
     ) { padding ->
+        PullToRefreshBox(isRefreshing = checking, onRefresh = ::checkForUpdate, modifier = Modifier.fillMaxSize().padding(padding)) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().padding(padding),
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -328,6 +360,7 @@ fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Lo
                     onDelete = { vm.deleteCompressed(entry.id) },
                 )
             }
+        }
         }
     }
 

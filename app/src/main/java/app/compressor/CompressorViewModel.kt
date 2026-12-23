@@ -205,6 +205,19 @@ class CompressorViewModel(app: Application) : AndroidViewModel(app) {
         job?.cancel()
     }
 
+    /** Keeps compressing going in the background (see [CompressService]); [ids] are the files of this run. */
+    private fun keepAlive(ids: List<Long>) {
+        CompressStatus.onCancel = ::cancel
+        CompressStatus.current = {
+            if (!isRunning) null else {
+                val running = items.firstOrNull { it.status == ItemStatus.RUNNING }
+                val left = items.count { it.id in ids && (it.status == ItemStatus.PENDING || it.status == ItemStatus.RUNNING) }
+                CompressStatus.State((ids.size - left).coerceAtLeast(0), ids.size, running?.progress ?: 0f)
+            }
+        }
+        CompressService.start(getApplication())
+    }
+
     val awaitingCount: Int get() = items.count { it.awaitingChoice }
 
     fun compressAll(mode: SaveMode) {
@@ -212,6 +225,7 @@ class CompressorViewModel(app: Application) : AndroidViewModel(app) {
         val queue = items.filter { it.status == ItemStatus.PENDING || it.status == ItemStatus.FAILED }.map { it.id }
         if (queue.isEmpty()) return
         isRunning = true
+        keepAlive(queue)
         job = viewModelScope.launch {
             try {
                 for (id in queue) compressOne(id, mode)
@@ -245,6 +259,7 @@ class CompressorViewModel(app: Application) : AndroidViewModel(app) {
     fun replaceChosen(ids: List<Long>) {
         if (isRunning) return
         isRunning = true
+        keepAlive(ids)
         job = viewModelScope.launch {
             val ctx = getApplication<Application>()
             var failed = 0

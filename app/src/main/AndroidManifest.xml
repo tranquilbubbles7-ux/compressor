@@ -18,6 +18,8 @@
     <!-- Keeps the search for similar files and repeated screenshots going while the app is in the background. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Keeps the processor on while compressing with the screen off. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Shows how far that search is, and what it found once done. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
@@ -88,5 +90,7 @@
             android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
             tools:node="remove" />
         <service android:name=".ScanService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name=".CompressService" android:exported="false" android:foregroundServiceType="dataSync" />
+        <receiver android:name=".CancelCompressReceiver" android:exported="false" />
     </application>
 </manifest>

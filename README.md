@@ -16,6 +16,8 @@ installing it updates the app in place and keeps your saved total and settings.
 ## Using it
 
 - **Images / Videos / GIFs** pick many items at once. The folder icon at the top opens the files view, which also lists your gallery apps. You can also *Share* photos/videos to Compressor from your gallery.
+- Compressing goes on with the app in the background or the screen off, with a notification showing progress.
+- Pull the main screen down to check for an update.
 - **Compress** runs the batch. The **Saving** setting decides what happens next: choose per file
   (default, where you can also keep both), replace the original in place, or keep it and save a copy to `Pictures/Compressor` / `Movies/Compressor`.
 - Videos are saved as MP4. Replacing a WebM (or other non-MP4) video puts an MP4 in its folder and moves it to the trash.

@@ -40,7 +40,10 @@ internal const val ACTION_OPEN_TRASH = "app.compressor.OPEN_TRASH"
 
 class MainActivity : ComponentActivity() {
 
-    private val vm: CompressorViewModel by viewModels()
+    // Lives as long as the app, not this screen, so compressing goes on while the app is in the background or closed with Back.
+    private val vm: CompressorViewModel by lazy {
+        ViewModelProvider(application as CompressorApp, ViewModelProvider.AndroidViewModelFactory.getInstance(application))[CompressorViewModel::class.java]
+    }
     // Lives as long as the app, not this screen, so a search goes on while the app is in the background or closed with Back.
     private val duplicates: DuplicatesViewModel by lazy {
         ViewModelProvider(application as CompressorApp, ViewModelProvider.AndroidViewModelFactory.getInstance(application))[DuplicatesViewModel::class.java]
