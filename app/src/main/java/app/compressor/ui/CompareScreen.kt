@@ -707,7 +707,12 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
         starting?.cancel()
         if (!p) {
             original.pause(); compressed.pause(); sound.pause()
-            compressed.seekTo(original.currentPosition)
+            // Both jump to the same spot: the picture a player stops on isn't always the one for the time it reports,
+            // so moving only one could leave them a frame apart. Halfway between two frames, so both pick the same one.
+            var at = original.currentPosition
+            val rate = original.videoFormat?.frameRate ?: 0f
+            if (rate > 0f) at = (((at * rate / 1000).toLong() + 0.5f) * 1000 / rate).toLong()
+            original.seekTo(at); compressed.seekTo(at)
         } else {
             compressed.seekTo(original.currentPosition)
             sound.seekTo(original.currentPosition)

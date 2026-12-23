@@ -10,8 +10,6 @@ import java.nio.channels.FileChannel
  * This puts the original's label back, both in the MP4 and in the video stream's header (players read the latter).
  */
 
-private const val BT709 = 1
-private const val UNSPECIFIED = 2
 /** The two kinds of P3, as video files number them. */
 private val P3 = setOf(11, 12)
 
@@ -20,7 +18,8 @@ internal fun keepMp4Colors(source: FileChannel, output: RandomAccessFile) {
     val primaries = source.findMoov()?.let { (_, moov) -> colorTags(moov).firstNotNullOfOrNull { it.read(moov) } } ?: return
     if (primaries !in P3) return
     val (start, moov) = output.channel.findMoov() ?: return
-    val tags = colorTags(moov).filter { it.read(moov) == BT709 || it.read(moov) == UNSPECIFIED }
+    // Whatever the encoder called them: the pictures were never converted from P3.
+    val tags = colorTags(moov).filter { it.read(moov).let { now -> now != null && now != primaries } }
     if (tags.isEmpty()) return
     tags.forEach { it.write(moov, primaries) }
     output.seek(start)
