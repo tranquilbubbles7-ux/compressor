@@ -21,6 +21,7 @@ installing it updates the app in place and keeps your saved total and settings.
 - **Compress** runs the batch. The **Saving** setting decides what happens next: choose per file
   (default, where you can also keep both), replace the original in place, or keep it and save a copy to `Pictures/Compressor` / `Movies/Compressor`.
 - Videos are saved as MP4. Replacing a WebM (or other non-MP4) video puts an MP4 in its folder and moves it to the trash.
+- Replacing keeps a file's type, except with **Auto**, where PNGs become WebP files that take their place.
 - Replacing backs up the original first. If the app is stopped partway, it offers to restore the original at the next launch.
 - **GIFs** can be saved as a smaller GIF, an animated **WebP** (much smaller, still loops) or an **MP4** (smallest,
   plays as a video). With Replace, a WebP or MP4 is saved in the GIF's folder with its date and the GIF goes to the trash.

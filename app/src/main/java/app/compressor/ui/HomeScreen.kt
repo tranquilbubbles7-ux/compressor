@@ -165,10 +165,16 @@ fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Lo
         }
     }
     // Asked before several files are dealt with at once, if some are videos that become MP4.
-    var confirmMp4 by remember { mutableStateOf<Pair<List<MediaEntry>, () -> Unit>?>(null) }
-    fun warnMp4(entries: List<MediaEntry>, then: () -> Unit) {
-        val changing = entries.filter { it.becomesMp4 }
-        if (changing.isEmpty()) then() else confirmMp4 = changing to then
+    var confirmTypes by remember { mutableStateOf<Pair<List<String>, () -> Unit>?>(null) }
+    fun warnTypes(changes: List<String>, then: () -> Unit) {
+        if (changes.isEmpty()) then() else confirmTypes = changes to then
+    }
+    // What a file not compressed yet will turn into with these settings.
+    fun planned(e: MediaEntry): String? = when {
+        e.becomesMp4 -> "${e.typeName} → MP4"
+        e.mime == "image/png" && vm.imageSettings.format == ImageFormat.AUTO -> "PNG → WebP"
+        e.kind == MediaKind.GIF && vm.gifSettings.output != GifOutput.GIF -> "GIF → ${vm.gifSettings.output.label}"
+        else -> null
     }
     // "Decide after": replace the originals of the given waiting items.
     val replaceChosen: (List<Long>) -> Unit = { ids ->
@@ -183,7 +189,7 @@ fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Lo
             vm.compressAll(vm.saveMode)
             return
         }
-        warnMp4(vm.items.filter { it.status == ItemStatus.PENDING || it.status == ItemStatus.FAILED }) {
+        warnTypes(vm.items.filter { it.status == ItemStatus.PENDING || it.status == ItemStatus.FAILED }.mapNotNull(::planned)) {
             scope.launch {
                 val uris = vm.prepareReplace()
                 if (uris.isEmpty()) {
@@ -308,7 +314,7 @@ fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Lo
                 vm, onCompress,
                 onReplaceAll = {
                     val waiting = vm.items.filter { it.awaitingChoice }
-                    warnMp4(waiting) { replaceChosen(waiting.map { it.id }) }
+                    warnTypes(waiting.mapNotNull { e -> e.newType?.let { "${e.typeName} → $it" } }) { replaceChosen(waiting.map { it.id }) }
                 },
                 onRedo = {
                     // Queue the files again and bring up the settings, so they can be changed before compressing.
@@ -369,14 +375,19 @@ fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Lo
         }
     }
 
-    confirmMp4?.let { (changing, then) ->
-        val webm = if (changing.all { it.mime == "video/webm" }) "WebM " else ""
+    confirmTypes?.let { (changes, then) ->
         AlertDialog(
-            onDismissRequest = { confirmMp4 = null },
-            title = { Text("${changing.size} $webm${if (changing.size == 1) "video" else "videos"} will become MP4") },
-            text = { Text("Replaced originals go to the trash.") },
-            confirmButton = { TextButton(onClick = { confirmMp4 = null; then() }) { Text("Continue") } },
-            dismissButton = { TextButton(onClick = { confirmMp4 = null }) { Text("Cancel") } },
+            onDismissRequest = { confirmTypes = null },
+            title = { Text(if (changes.size == 1) "1 file will change type" else "${changes.size} files will change type") },
+            text = {
+                Column {
+                    changes.groupingBy { it }.eachCount().forEach { (change, n) -> Text("$n × $change") }
+                    Spacer(Modifier.height(8.dp))
+                    Muted("Replaced originals go to the trash.")
+                }
+            },
+            confirmButton = { TextButton(onClick = { confirmTypes = null; then() }) { Text("Continue") } },
+            dismissButton = { TextButton(onClick = { confirmTypes = null }) { Text("Cancel") } },
         )
     }
 
@@ -435,6 +446,12 @@ fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Lo
     }
 }
 
+/** The image format that will be used: replacing only does Auto or Same, whatever was chosen for copies. */
+private fun usedFormat(vm: CompressorViewModel): ImageFormat {
+    val chosen = vm.imageSettings.format
+    return if (vm.saveMode == SaveMode.COPY || chosen == ImageFormat.AUTO) chosen else ImageFormat.SAME
+}
+
 /** A setting's name and its values, in the collapsed settings card. */
 @Composable
 private fun SummaryRow(label: String, value: String) {
@@ -469,10 +486,10 @@ private fun SettingsCard(
                     SummaryRow(
                         "Images",
                         "Quality ${i.quality}, ${if (i.maxDimension == 0) "full size" else "max ${i.maxDimension} px"}, " +
-                            when (i.format) {
-                                ImageFormat.AUTO -> "auto format"
+                            when (usedFormat(vm)) {
+                                ImageFormat.AUTO -> "PNG as WebP"
                                 ImageFormat.SAME -> "same format"
-                                else -> i.format.label
+                                else -> "as ${i.format.label}"
                             },
                     )
                     SummaryRow(
@@ -532,12 +549,21 @@ private fun SettingsCard(
                     vm.imageSettings = vm.imageSettings.copy(maxDimension = d)
                 }
                 Text("Output format", style = MaterialTheme.typography.bodyMedium)
-                OptionRow(ImageFormat.entries, enabled = !vm.isRunning, selected = { f -> vm.imageSettings.format == f }, label = { f -> f.label }) { f ->
+                // Replacing can't turn files into a chosen type, so those are grayed out; the choice made for copies is kept.
+                val copies = vm.saveMode == SaveMode.COPY
+                OptionRow(
+                    ImageFormat.entries, enabled = !vm.isRunning, selected = { f -> usedFormat(vm) == f }, label = { f -> f.label },
+                    available = { f -> copies || f == ImageFormat.AUTO || f == ImageFormat.SAME },
+                ) { f ->
                     vm.imageSettings = vm.imageSettings.copy(format = f)
                 }
                 Text(
-                    if (vm.saveMode != SaveMode.COPY) "Keeps the original format."
-                    else "Auto: JPEG stays JPEG, others become WebP.",
+                    when (usedFormat(vm)) {
+                        ImageFormat.AUTO -> "PNG becomes WebP. JPEG and WebP keep their type."
+                        ImageFormat.SAME -> "Keeps the type. Quality has no effect on PNG."
+                        ImageFormat.JPEG -> "Everything becomes JPEG."
+                        ImageFormat.WEBP -> "Everything becomes WebP."
+                    } + if (copies) "" else " JPEG and WebP options and HEIC photos need Keep original.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
@@ -674,7 +700,7 @@ private fun ItemRow(
                     ItemStatus.DONE -> {
                         Muted(
                             "${formatSize(entry.originalSize)} → ${formatSize(entry.compressedSize)}" +
-                                if (entry.replaced) { if (entry.becomesMp4) " · replaced with MP4" else " · original replaced" } else if (entry.savedUri != null) " · both kept" else ""
+                                if (entry.replaced) { entry.newType?.let { " · replaced with $it" } ?: " · original replaced" } else if (entry.savedUri != null) " · both kept" else ""
                         )
                         Resolution(entry)
                         Text(
@@ -689,7 +715,7 @@ private fun ItemRow(
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 val padding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                                 FilledTonalButton(onClick = onReplace, enabled = canEdit, contentPadding = padding, modifier = Modifier.height(32.dp)) {
-                                    Text(if (entry.becomesMp4) "Replace with MP4" else "Replace original", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                    Text(entry.newType?.let { "Replace with $it" } ?: "Replace original", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                                 }
                                 FilledTonalButton(onClick = onKeepBoth, enabled = canEdit, contentPadding = padding, modifier = Modifier.height(32.dp)) {
                                     Text("Keep both", style = MaterialTheme.typography.labelMedium, maxLines = 1)
@@ -738,6 +764,10 @@ private fun ItemRow(
 private fun Resolution(entry: MediaEntry) {
     resolutionChange(entry)?.let { Muted(it) }
     if (entry.audioConverted) Muted("Audio converted")
+    // Replaced files say so on the line above.
+    if (!entry.replaced && entry.status == ItemStatus.DONE) entry.newType?.let {
+        Text("${entry.typeName} → $it", style = MaterialTheme.typography.bodySmall, color = WarnAmber)
+    }
 }
 
 @Composable
@@ -870,6 +900,8 @@ private fun <T> OptionRow(
     enabled: Boolean,
     selected: (T) -> Boolean,
     label: (T) -> String,
+    /** Choices that don't go with another setting are grayed out. */
+    available: (T) -> Boolean = { true },
     onSelect: (T) -> Unit,
 ) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -877,12 +909,12 @@ private fun <T> OptionRow(
             val on = selected(o)
             Surface(
                 onClick = { onSelect(o) },
-                enabled = enabled,
+                enabled = enabled && available(o),
                 shape = RoundedCornerShape(8.dp),
                 color = if (on) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
                 contentColor = if (on) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                 border = if (on) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.weight(1f).height(34.dp),
+                modifier = Modifier.weight(1f).height(34.dp).alpha(if (available(o)) 1f else 0.3f),
             ) {
                 Box(Modifier.padding(horizontal = 4.dp), contentAlignment = Alignment.Center) {
                     Text(

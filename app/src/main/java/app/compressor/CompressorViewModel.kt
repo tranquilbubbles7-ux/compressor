@@ -341,7 +341,9 @@ class CompressorViewModel(app: Application) : AndroidViewModel(app) {
      * gallery item the result now is.
      */
     private suspend fun replaceOriginal(ctx: Application, e: MediaEntry, target: Uri, file: File, info: OriginalInfo): Pair<String, Uri> {
-        if (e.kind == MediaKind.GIF && file.extension != "gif" || e.becomesMp4) return replaceWithConverted(ctx, e, target, file, info)
+        // A different type can't be written over the original; nor can anything once it was replaced by another type.
+        val changes = if (e.kind == MediaKind.VIDEO) e.becomesMp4 else typeName(file.extension) != e.typeName
+        if (changes || e.replaced && e.savedUri != null && e.savedUri != target) return replaceWithConverted(ctx, e, target, file, info)
         val existing = e.originalCopy
         val copy = existing?.let(::File) ?: File(outDir, "${e.id}_original")
         SafeReplace.replace(ctx, target, file, e, info, keepOriginalAs = if (existing == null) copy else null)
@@ -349,8 +351,8 @@ class CompressorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * A GIF made into a WebP or MP4 can't be written over the GIF's gallery item (Android won't make a GIF a video),
-     * nor a WebM video's with an MP4. The result is saved in the original's folder with its date, so it takes its place
+     * A file of another type (a PNG made into a WebP, a GIF into a WebP or MP4, a WebM into an MP4) can't be written
+     * over the original's gallery item. The result is saved in the original's folder with its date, so it takes its place
      * in the gallery, and the original goes to the trash, where it can be restored for 30 days.
      */
     private suspend fun replaceWithConverted(ctx: Application, e: MediaEntry, target: Uri, file: File, info: OriginalInfo): Pair<String, Uri> =
@@ -359,7 +361,7 @@ class CompressorViewModel(app: Application) : AndroidViewModel(app) {
                 ctx.contentResolver.openInputStream(target)!!.use { input -> f.outputStream().use { input.copyTo(it) } }
             }
             val video = file.extension == "mp4"
-            val mime = if (video) "video/mp4" else "image/webp"
+            val mime = if (video) "video/mp4" else MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension) ?: "image/webp"
             val name = "${ImageCompressor.baseName(e.name)}.${file.extension}"
             val date = info.dateTakenMs ?: info.dateModifiedSec?.times(1000)
             // Galleries take a video's date from the file itself.
@@ -461,8 +463,9 @@ class CompressorViewModel(app: Application) : AndroidViewModel(app) {
 
             val result = when (start.kind) {
                 MediaKind.IMAGE -> withContext(Dispatchers.Default) {
-                    // Replacing keeps the original's format so its name and extension stay valid.
-                    val settings = if (replace) imageSettings.copy(format = ImageFormat.SAME) else imageSettings
+                    // Replacing keeps the original's format so its name and extension stay valid, except with Auto,
+                    // which turns PNGs into much smaller WebP files that take their place.
+                    val settings = if (replace && imageSettings.format != ImageFormat.AUTO) imageSettings.copy(format = ImageFormat.SAME) else imageSettings
                     ImageCompressor.compress(ctx, start, source, settings, outDir, keepDates = replace)
                 }
                 MediaKind.GIF -> withContext(Dispatchers.Default) {

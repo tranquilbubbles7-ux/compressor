@@ -46,10 +46,30 @@ data class MediaEntry(
     /** A video such as WebM that can't be written over: replacing it puts an MP4 in its place. */
     val becomesMp4: Boolean get() = kind == MediaKind.VIDEO && mime !in setOf("video/mp4", "video/quicktime", "video/3gpp")
 
+    /** What the original is, as shown when a file changes type. */
+    val typeName: String get() = typeName(mime.substringAfter('/'))
+
+    /** The type the compressed file has, if it isn't the original's. MOV and 3GP videos keep their names. */
+    val newType: String? get() {
+        val made = typeName(outputFile?.substringAfterLast('.') ?: return null)
+        return made.takeIf { if (kind == MediaKind.VIDEO) becomesMp4 else made != typeName }
+    }
+
     val savedBytes: Long get() = originalSize - compressedSize
     val savedPercent: Double
         get() = if (originalSize > 0) savedBytes * 100.0 / originalSize else 0.0
     val hasResult: Boolean get() = outputFile != null && (status == ItemStatus.DONE || status == ItemStatus.NO_GAIN)
+}
+
+/** "PNG", "WebP"... for a file extension or the end of a MIME type. */
+fun typeName(type: String): String = when (val t = type.lowercase()) {
+    "jpg", "jpeg" -> "JPEG"
+    "webp" -> "WebP"
+    "webm" -> "WebM"
+    "quicktime" -> "MOV"
+    "3gpp" -> "3GP"
+    "x-matroska" -> "MKV"
+    else -> t.uppercase()
 }
 
 enum class SaveMode(val label: String, val chip: String) {
