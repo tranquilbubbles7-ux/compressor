@@ -43,6 +43,9 @@ data class MediaEntry(
     /** A compressed version exists that the user can still throw away (not when it already replaced the original). */
     val canDelete: Boolean get() = awaitingChoice || (savedUri != null && !replaced)
 
+    /** A video such as WebM that can't be written over: replacing it puts an MP4 in its place. */
+    val becomesMp4: Boolean get() = kind == MediaKind.VIDEO && mime !in setOf("video/mp4", "video/quicktime", "video/3gpp")
+
     val savedBytes: Long get() = originalSize - compressedSize
     val savedPercent: Double
         get() = if (originalSize > 0) savedBytes * 100.0 / originalSize else 0.0

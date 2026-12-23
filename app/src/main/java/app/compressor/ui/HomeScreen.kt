@@ -163,6 +163,12 @@ fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Lo
             askToWrite(uris, then)
         }
     }
+    // Asked before several files are dealt with at once, if some are videos that become MP4.
+    var confirmMp4 by remember { mutableStateOf<Pair<List<MediaEntry>, () -> Unit>?>(null) }
+    fun warnMp4(entries: List<MediaEntry>, then: () -> Unit) {
+        val changing = entries.filter { it.becomesMp4 }
+        if (changing.isEmpty()) then() else confirmMp4 = changing to then
+    }
     // "Decide after": replace the originals of the given waiting items.
     val replaceChosen: (List<Long>) -> Unit = { ids ->
         scope.launch {
@@ -176,12 +182,14 @@ fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Lo
             vm.compressAll(vm.saveMode)
             return
         }
-        scope.launch {
-            val uris = vm.prepareReplace()
-            if (uris.isEmpty()) {
-                vm.compressAll(SaveMode.REPLACE) // Items report why they can't be replaced.
-            } else {
-                askToReplace(uris) { vm.compressAll(SaveMode.REPLACE) }
+        warnMp4(vm.items.filter { it.status == ItemStatus.PENDING || it.status == ItemStatus.FAILED }) {
+            scope.launch {
+                val uris = vm.prepareReplace()
+                if (uris.isEmpty()) {
+                    vm.compressAll(SaveMode.REPLACE) // Items report why they can't be replaced.
+                } else {
+                    askToReplace(uris) { vm.compressAll(SaveMode.REPLACE) }
+                }
             }
         }
     }
@@ -267,7 +275,10 @@ fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Lo
         bottomBar = {
             BottomActions(
                 vm, onCompress,
-                onReplaceAll = { replaceChosen(vm.items.filter { it.awaitingChoice }.map { it.id }) },
+                onReplaceAll = {
+                    val waiting = vm.items.filter { it.awaitingChoice }
+                    warnMp4(waiting) { replaceChosen(waiting.map { it.id }) }
+                },
                 onRedo = {
                     // Queue the files again and bring up the settings, so they can be changed before compressing.
                     vm.resetFinished()
@@ -318,6 +329,17 @@ fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Lo
                 )
             }
         }
+    }
+
+    confirmMp4?.let { (changing, then) ->
+        val webm = if (changing.all { it.mime == "video/webm" }) "WebM " else ""
+        AlertDialog(
+            onDismissRequest = { confirmMp4 = null },
+            title = { Text("${changing.size} $webm${if (changing.size == 1) "video" else "videos"} will become MP4") },
+            text = { Text("Replaced originals go to the trash.") },
+            confirmButton = { TextButton(onClick = { confirmMp4 = null; then() }) { Text("Continue") } },
+            dismissButton = { TextButton(onClick = { confirmMp4 = null }) { Text("Cancel") } },
+        )
     }
 
     if (offerManageMedia) {
@@ -417,7 +439,7 @@ private fun SettingsCard(
                     )
                     SummaryRow(
                         "Videos",
-                        "${if (v.resolution == VideoResolution.ORIGINAL) "original size" else v.resolution.label}, ${v.quality.label.lowercase()}, ${v.codec.label}",
+                        "${if (v.resolution == VideoResolution.ORIGINAL) "original size" else v.resolution.label}, ${v.quality.label.lowercase()}, ${v.codec.label}, as MP4",
                     )
                     SummaryRow(
                         "GIFs",
@@ -613,7 +635,7 @@ private fun ItemRow(
                     ItemStatus.DONE -> {
                         Muted(
                             "${formatSize(entry.originalSize)} → ${formatSize(entry.compressedSize)}" +
-                                if (entry.replaced) " · original replaced" else if (entry.savedUri != null) " · both kept" else ""
+                                if (entry.replaced) { if (entry.becomesMp4) " · replaced with MP4" else " · original replaced" } else if (entry.savedUri != null) " · both kept" else ""
                         )
                         Resolution(entry)
                         Text(
@@ -628,7 +650,7 @@ private fun ItemRow(
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 val padding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                                 FilledTonalButton(onClick = onReplace, enabled = canEdit, contentPadding = padding, modifier = Modifier.height(32.dp)) {
-                                    Text("Replace original", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                    Text(if (entry.becomesMp4) "Replace with MP4" else "Replace original", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                                 }
                                 FilledTonalButton(onClick = onKeepBoth, enabled = canEdit, contentPadding = padding, modifier = Modifier.height(32.dp)) {
                                     Text("Keep both", style = MaterialTheme.typography.labelMedium, maxLines = 1)

@@ -320,7 +320,7 @@ class CompressorViewModel(app: Application) : AndroidViewModel(app) {
      * gallery item the result now is.
      */
     private suspend fun replaceOriginal(ctx: Application, e: MediaEntry, target: Uri, file: File, info: OriginalInfo): Pair<String, Uri> {
-        if (e.kind == MediaKind.GIF && file.extension != "gif") return replaceWithConverted(ctx, e, target, file, info)
+        if (e.kind == MediaKind.GIF && file.extension != "gif" || e.becomesMp4) return replaceWithConverted(ctx, e, target, file, info)
         val existing = e.originalCopy
         val copy = existing?.let(::File) ?: File(outDir, "${e.id}_original")
         SafeReplace.replace(ctx, target, file, e, info, keepOriginalAs = if (existing == null) copy else null)
@@ -328,9 +328,9 @@ class CompressorViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * A GIF made into a WebP or MP4 can't be written over the GIF's gallery item (Android won't make a GIF a video).
-     * The result is saved in the GIF's folder with its date, so it takes its place in the gallery, and the GIF goes to
-     * the trash, where it can be restored for 30 days.
+     * A GIF made into a WebP or MP4 can't be written over the GIF's gallery item (Android won't make a GIF a video),
+     * nor a WebM video's with an MP4. The result is saved in the original's folder with its date, so it takes its place
+     * in the gallery, and the original goes to the trash, where it can be restored for 30 days.
      */
     private suspend fun replaceWithConverted(ctx: Application, e: MediaEntry, target: Uri, file: File, info: OriginalInfo): Pair<String, Uri> =
         withContext(Dispatchers.IO + NonCancellable) {
@@ -353,6 +353,8 @@ class CompressorViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 ctx.contentResolver.update(target, ContentValues().apply { put(MediaStore.MediaColumns.IS_TRASHED, 1) }, null, null)
                 AppTrash.add(ctx, listOf(target))
+                // Replacing again after changing settings: the earlier result would be left as a second copy.
+                e.savedUri?.takeIf { e.replaced && it != target && it != uri }?.let { Gallery.delete(ctx, it) }
             } catch (t: Exception) {
                 withContext(Dispatchers.Main) { message = "Couldn't move ${e.name} to the trash, so it's still there too" }
             }
@@ -432,10 +434,6 @@ class CompressorViewModel(app: Application) : AndroidViewModel(app) {
                 if (start.kind == MediaKind.IMAGE) {
                     check(start.mime in setOf("image/jpeg", "image/png", "image/webp")) {
                         "Can't replace ${start.mime.substringAfter('/').uppercase()}. Use Keep original."
-                    }
-                } else if (start.kind == MediaKind.VIDEO) {
-                    check(start.mime in setOf("video/mp4", "video/quicktime", "video/3gpp")) {
-                        "Can only replace MP4/MOV. Use Keep original."
                     }
                 }
             }
