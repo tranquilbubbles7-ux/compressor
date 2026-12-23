@@ -3,6 +3,7 @@
 package app.compressor.ui
 
 import android.app.Activity
+import android.content.Context
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.net.Uri
@@ -44,6 +45,7 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,6 +58,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -339,6 +342,7 @@ private fun HelpDialog(entry: MediaEntry, onDismiss: () -> Unit) {
                 Text("• Tap 2.5× to reset zoom")
                 if (entry.kind == MediaKind.VIDEO) {
                     Text("• Tap 1× for slow motion")
+                    Text("• Speaker button (slider view): hear the side that shows more")
                 }
             }
         },
@@ -653,7 +657,8 @@ private fun Label(text: String, modifier: Modifier) {
 private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState, bars: Bars) {
     val context = LocalContext.current
     // Both pictures play without sound, so they run on the same clock: a player with sound goes by the audio device's,
-    // which starts late and wanders. The original's sound comes from a third player, which follows them.
+    // which starts late and wanders. The sound comes from players of its own, which follow them: the original's and the
+    // compressed file's run together, and only one of them is turned up, so changing over is immediate.
     fun player(source: Uri, without: Int) = ExoPlayer.Builder(context).build().apply {
         setMediaItem(MediaItem.fromUri(source))
         setSeekParameters(SeekParameters.EXACT)
@@ -663,6 +668,21 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
     val original = remember(entry.id) { player(entry.originalSource(), without = C.TRACK_TYPE_AUDIO) }
     val compressed = remember(entry.id) { player(Uri.fromFile(File(entry.outputFile!!)), without = C.TRACK_TYPE_AUDIO) }
     val sound = remember(entry.id) { player(entry.originalSource(), without = C.TRACK_TYPE_VIDEO) }
+    val otherSound = remember(entry.id) {
+        player(Uri.fromFile(File(entry.outputFile!!)), without = C.TRACK_TYPE_VIDEO).apply { volume = 0f }
+    }
+    val sounds = listOf(sound, otherSound)
+    fun loading() = sounds.any { it.playbackState == Player.STATE_BUFFERING }
+
+    // "Priority sound": in the slider view, hear the side there is more of. Remembered between comparisons.
+    val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    var followSlider by remember { mutableStateOf(prefs.getBoolean("priority_sound", false)) }
+    var mostlyCompressed by remember { mutableStateOf(false) }
+    val hearCompressed = followSlider && !sideBySide && mostlyCompressed
+    LaunchedEffect(hearCompressed) {
+        sound.volume = if (hearCompressed) 0f else 1f
+        otherSound.volume = if (hearCompressed) 1f else 0f
+    }
     var aspect by remember { mutableFloatStateOf(16f / 9f) }
     var playing by remember { mutableStateOf(false) }
     var position by remember { mutableLongStateOf(0L) }
@@ -683,7 +703,7 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
             original.removeListener(listener)
             original.release()
             compressed.release()
-            sound.release()
+            sounds.forEach { it.release() }
         }
     }
 
@@ -691,8 +711,8 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
     // Sound takes a moment to come out after it is started: the pictures wait for it, so that they go together.
     suspend fun start() {
         // Loaded first: after a jump it isn't at once, and its position would seem to move before it is heard.
-        while (sound.playbackState == Player.STATE_BUFFERING) delay(5)
-        sound.play()
+        while (loading()) delay(5)
+        sounds.forEach { it.play() }
         if (sound.currentTracks.containsType(C.TRACK_TYPE_AUDIO)) {
             val from = sound.currentPosition
             withTimeoutOrNull(1000) { while (sound.currentPosition <= from) delay(5) }
@@ -706,7 +726,7 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
         playing = p
         starting?.cancel()
         if (!p) {
-            original.pause(); compressed.pause(); sound.pause()
+            original.pause(); compressed.pause(); sounds.forEach { it.pause() }
             // Both jump to the same spot: the picture a player stops on isn't always the one for the time it reports,
             // so moving only one could leave them a frame apart. Halfway between two frames, so both pick the same one.
             var at = original.currentPosition
@@ -715,7 +735,7 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
             original.seekTo(at); compressed.seekTo(at)
         } else {
             compressed.seekTo(original.currentPosition)
-            sound.seekTo(original.currentPosition)
+            sounds.forEach { it.seekTo(original.currentPosition) }
             starting = scope.launch { start() }
         }
     }
@@ -724,9 +744,7 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
     // differ slightly and they would drift further apart each time round: both are started over together.
     LaunchedEffect(entry.id) {
         suspend fun ready() {
-            while (original.playbackState != Player.STATE_READY || compressed.playbackState != Player.STATE_READY ||
-                sound.playbackState == Player.STATE_BUFFERING
-            ) delay(10)
+            while (original.playbackState != Player.STATE_READY || compressed.playbackState != Player.STATE_READY || loading()) delay(10)
         }
         var nudge = 1f
         while (true) {
@@ -736,9 +754,9 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
             if (playing && !seeking) {
                 if (original.playbackState == Player.STATE_ENDED) {
                     // The sound comes out a little after the pictures: let it finish rather than cutting its end off.
-                    withTimeoutOrNull(500) { while (sound.isPlaying) delay(10) }
-                    original.pause(); compressed.pause(); sound.pause()
-                    original.seekTo(0); compressed.seekTo(0); sound.seekTo(0)
+                    withTimeoutOrNull(500) { while (sounds.any { it.isPlaying }) delay(10) }
+                    original.pause(); compressed.pause(); sounds.forEach { it.pause() }
+                    original.seekTo(0); compressed.seekTo(0); sounds.forEach { it.seekTo(0) }
                     ready()
                     if (playing) {
                         starting?.cancel()
@@ -752,7 +770,7 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
                     else if (abs(ahead) > 10) wanted = if (ahead > 0) 0.93f else 1.07f
                     // The sound is left to play: each jump is heard, and it always starts a little behind, so correcting
                     // small gaps made it stutter. Only one that fell far behind (the phone was busy) is moved.
-                    if (sound.isPlaying && abs(sound.currentPosition - original.currentPosition) > 1000) sound.seekTo(original.currentPosition)
+                    sounds.forEach { if (it.isPlaying && abs(it.currentPosition - original.currentPosition) > 1000) it.seekTo(original.currentPosition) }
                 }
             }
             if (wanted != nudge || compressed.playbackParameters.speed != speed * wanted) {
@@ -765,9 +783,7 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
 
     // Plays by itself, once all are ready so they start together.
     LaunchedEffect(entry.id) {
-        while (original.playbackState != Player.STATE_READY || compressed.playbackState != Player.STATE_READY ||
-            sound.playbackState == Player.STATE_BUFFERING
-        ) delay(20)
+        while (original.playbackState != Player.STATE_READY || compressed.playbackState != Player.STATE_READY || loading()) delay(20)
         setPlaying(true)
     }
 
@@ -785,6 +801,8 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
                 )
             } else {
                 SliderCompare(zoom, bars) { divider ->
+                    // The compressed side is right of the line; in the middle, the original is heard.
+                    SideEffect { mostlyCompressed = divider < 0.5f }
                     VideoSurface(original, aspect, zoom, clipLeft = null)
                     VideoSurface(compressed, aspect, zoom, clipLeft = divider)
                 }
@@ -804,7 +822,7 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
                     position = (f * duration).toLong()
                     original.seekTo(position)
                     compressed.seekTo(position)
-                    sound.seekTo(position)
+                    sounds.forEach { it.seekTo(position) }
                 },
                 onValueChangeFinished = { seeking = false },
                 modifier = Modifier.weight(1f),
@@ -815,8 +833,12 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
                 val params = PlaybackParameters(speed)
                 original.playbackParameters = params
                 compressed.playbackParameters = params
-                sound.playbackParameters = params
+                sounds.forEach { it.playbackParameters = params }
             }) { Text(if (speed == 1f) "1×" else "${speed}×") }
+            if (!sideBySide) ModeButton(Icons.AutoMirrored.Filled.VolumeUp, "Priority sound", selected = followSlider) {
+                followSlider = !followSlider
+                prefs.edit().putBoolean("priority_sound", followSlider).apply()
+            }
         } }
         Spacer(Modifier.height(2.dp))
     }
