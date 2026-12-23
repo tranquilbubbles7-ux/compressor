@@ -358,6 +358,11 @@ fun HomeScreen(vm: CompressorViewModel, imageLoader: ImageLoader, onCompare: (Lo
                     onReplace = { replaceChosen(listOf(entry.id)) },
                     onKeepBoth = { vm.keepBoth(entry.id) },
                     onDelete = { vm.deleteCompressed(entry.id) },
+                    onRetry = {
+                        vm.retry(entry.id)
+                        settingsOpen = true
+                        scope.launch { listState.animateScrollToItem(if (update != null) 2 else 1) }
+                    },
                 )
             }
         }
@@ -628,6 +633,7 @@ private fun ItemRow(
     onReplace: () -> Unit,
     onKeepBoth: () -> Unit,
     onDelete: () -> Unit,
+    onRetry: () -> Unit,
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -695,9 +701,14 @@ private fun ItemRow(
                         Muted("${formatSize(entry.originalSize)} → ${formatSize(entry.compressedSize)}")
                         Resolution(entry)
                         Text(
-                            "Already small, not saved",
+                            "No space saved",
                             color = WarnAmber, style = MaterialTheme.typography.bodySmall,
                         )
+                        Spacer(Modifier.height(6.dp))
+                        FilledTonalButton(
+                            onClick = onRetry, enabled = canEdit,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp), modifier = Modifier.height(32.dp),
+                        ) { Text("Retry with new settings", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
                     }
                     ItemStatus.FAILED -> {
                         Muted(formatSize(entry.originalSize))

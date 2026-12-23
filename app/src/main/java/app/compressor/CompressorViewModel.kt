@@ -205,6 +205,12 @@ class CompressorViewModel(app: Application) : AndroidViewModel(app) {
         job?.cancel()
     }
 
+    /** Queues one file again, to compress with other settings; the others stay as they are. */
+    fun retry(id: Long) {
+        if (isRunning) return
+        update(id) { it.copy(status = ItemStatus.PENDING, progress = 0f, error = null) }
+    }
+
     /** Keeps compressing going in the background (see [CompressService]); [ids] are the files of this run. */
     private fun keepAlive(ids: List<Long>) {
         CompressStatus.onCancel = ::cancel
@@ -475,7 +481,9 @@ class CompressorViewModel(app: Application) : AndroidViewModel(app) {
             val file = result.file
             val mime = result.mime
             val size = file.length()
-            val gained = size < start.originalSize
+            // A saving so small that it shows as nothing isn't one.
+            val smaller = start.originalSize - size
+            val gained = smaller > 0 && (smaller >= 5_000 || smaller * 100 >= start.originalSize)
             // Cancel takes effect before or after saving, never between writing a file and recording it.
             withContext(NonCancellable) {
                 var originalCopy = start.originalCopy
