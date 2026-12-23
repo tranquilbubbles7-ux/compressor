@@ -35,6 +35,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
+import java.io.RandomAccessFile
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -208,6 +210,17 @@ object VideoCompressor {
                 // Not every encoder can; the first result stays.
             } finally {
                 constant.delete()
+            }
+        }
+
+        // Without this, videos with Display P3 colours look different once compressed (see keepMp4Colors).
+        withContext(Dispatchers.IO) {
+            runCatching {
+                context.contentResolver.openFileDescriptor(source, "r")?.use { fd ->
+                    FileInputStream(fd.fileDescriptor).use { input ->
+                        RandomAccessFile(outFile, "rw").use { keepMp4Colors(input.channel, it) }
+                    }
+                }
             }
         }
 
