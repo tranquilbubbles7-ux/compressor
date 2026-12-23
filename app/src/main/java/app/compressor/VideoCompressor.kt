@@ -165,7 +165,20 @@ object VideoCompressor {
                 add(Presentation.createForWidthAndHeight(outW, outH, Presentation.LAYOUT_SCALE_TO_FIT))
             }
         }
-        val edited = EditedMediaItem.Builder(MediaItem.fromUri(source))
+        // P3 videos are compressed from a relabeled copy, or their colours come out shifted (see labelAsBt709).
+        val relabeled = File(outDir, "${entry.id}_source.mp4")
+        val input = withContext(Dispatchers.IO) {
+            runCatching {
+                val p3 = context.contentResolver.openFileDescriptor(source, "r")?.use { fd ->
+                    FileInputStream(fd.fileDescriptor).use { hasP3Colors(it.channel) }
+                } == true
+                if (!p3) return@runCatching source
+                context.contentResolver.openInputStream(source)!!.use { from -> relabeled.outputStream().use { from.copyTo(it) } }
+                RandomAccessFile(relabeled, "rw").use(::labelAsBt709)
+                Uri.fromFile(relabeled)
+            }.getOrDefault(source)
+        }
+        val edited = EditedMediaItem.Builder(MediaItem.fromUri(input))
             .setEffects(Effects(emptyList(), videoEffects))
             .build()
 
@@ -212,6 +225,8 @@ object VideoCompressor {
                 constant.delete()
             }
         }
+
+        relabeled.delete()
 
         // Without this, videos with Display P3 colours look different once compressed (see keepMp4Colors).
         withContext(Dispatchers.IO) {

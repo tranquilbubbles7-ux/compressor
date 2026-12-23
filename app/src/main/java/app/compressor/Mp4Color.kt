@@ -10,8 +10,50 @@ import java.nio.channels.FileChannel
  * This puts the original's label back, both in the MP4 and in the video stream's header (players read the latter).
  */
 
+private const val BT709 = 1
 /** The two kinds of P3, as video files number them. */
 private val P3 = setOf(11, 12)
+
+/** Whether the video is labeled as P3. */
+internal fun hasP3Colors(video: FileChannel): Boolean =
+    video.findMoov()?.let { (_, moov) -> colorTags(moov).any { it.read(moov) in P3 } } == true
+
+/**
+ * Labels a copy of a P3 video as BT.709, for compressing from. Phones that don't know P3 read it with the colour formula
+ * of old standard-definition video and write the result with the new one, which shifts greens and other strong colours.
+ * The pictures aren't touched; [keepMp4Colors] puts the P3 label on the result.
+ */
+internal fun labelAsBt709(copy: RandomAccessFile) {
+    val (start, moov) = copy.channel.findMoov() ?: return
+    // Some videos repeat the stream's header among the frames, and that one counts too.
+    val headers = ArrayList<Pair<ByteArray, ByteArray>>()
+    for (tag in colorTags(moov).filter { it.read(moov) in P3 }) {
+        val before = (tag as? HeaderTag)?.let { moov.copyOfRange(it.at, it.at + it.length) }
+        tag.write(moov, BT709)
+        if (before != null) headers += before to moov.copyOfRange(tag.at, tag.at + tag.length)
+    }
+    copy.seek(start)
+    copy.write(moov)
+    headers.forEach { (before, after) -> copy.replaceAll(before, after) }
+}
+
+/** Writes [new] over every [old], which is as long. */
+private fun RandomAccessFile.replaceAll(old: ByteArray, new: ByteArray) {
+    val buffer = ByteArray(1 shl 20)
+    var start = 0L
+    while (start + old.size <= length()) {
+        seek(start)
+        val n = minOf(buffer.size.toLong(), length() - start).toInt()
+        readFully(buffer, 0, n)
+        for (i in 0..n - old.size) {
+            if (buffer[i] != old[0] || !old.indices.all { buffer[i + it] == old[it] }) continue
+            seek(start + i)
+            write(new)
+        }
+        // Overlapping, so one that spans two reads is found.
+        start += n - old.size + 1
+    }
+}
 
 /** Labels [output] with [source]'s colours if Android dropped them. Anything not as expected is left alone. */
 internal fun keepMp4Colors(source: FileChannel, output: RandomAccessFile) {
