@@ -167,66 +167,68 @@ object VideoCompressor {
         }
         // P3 videos are compressed from a relabeled copy, or their colours come out shifted (see labelAsBt709).
         val relabeled = File(outDir, "${entry.id}_source.mp4")
-        val input = withContext(Dispatchers.IO) {
-            runCatching {
-                val p3 = context.contentResolver.openFileDescriptor(source, "r")?.use { fd ->
-                    FileInputStream(fd.fileDescriptor).use { hasP3Colors(it.channel) }
-                } == true
-                if (!p3) return@runCatching source
-                context.contentResolver.openInputStream(source)!!.use { from -> relabeled.outputStream().use { from.copyTo(it) } }
-                RandomAccessFile(relabeled, "rw").use(::labelAsBt709)
-                Uri.fromFile(relabeled)
-            }.getOrDefault(source)
-        }
-        val edited = EditedMediaItem.Builder(MediaItem.fromUri(input))
-            .setEffects(Effects(emptyList(), videoEffects))
-            .build()
-
-        fun encoder(mode: Int) = DefaultEncoderFactory.Builder(context)
-            .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bitrate).setBitrateMode(mode).build())
-            .setEnableFallback(true)
-            .build()
-
         val outFile = File(outDir, "${entry.id}_compressed.mp4")
-        outFile.delete()
-
-        // Keep the recording time (galleries sort videos by it) and location in the new file's header.
-        val dateMs = if (keepDates) info.dateMs ?: fallbackDateMs else System.currentTimeMillis()
-        val metadata = InAppMuxer.MetadataProvider { entries ->
-            entries.removeAll { it is Mp4TimestampData || it is Mp4LocationData }
-            dateMs?.let {
-                val t = Mp4TimestampData.unixTimeToMp4TimeSeconds(it)
-                entries.add(Mp4TimestampData(t, t))
+        try {
+            val input = withContext(Dispatchers.IO) {
+                runCatching {
+                    val p3 = context.contentResolver.openFileDescriptor(source, "r")?.use { fd ->
+                        FileInputStream(fd.fileDescriptor).use { hasP3Colors(it.channel) }
+                    } == true
+                    if (!p3) return@runCatching source
+                    context.contentResolver.openInputStream(source)!!.use { from -> relabeled.outputStream().use { from.copyTo(it) } }
+                    RandomAccessFile(relabeled, "rw").use(::labelAsBt709)
+                    Uri.fromFile(relabeled)
+                }.getOrDefault(source)
             }
-            info.location?.let { (lat, lon) -> entries.add(Mp4LocationData(lat, lon)) }
-        }
-        suspend fun encode(file: File, mode: Int) {
-            try {
-                export(context, edited, file, mime, encoder(mode), InAppMuxer.Factory.Builder().setMetadataProvider(metadata).build(), onProgress)
-            } catch (e: ExportException) {
-                // Media3's own muxer cannot handle every input; Android's muxer always can, just without the dates.
-                export(context, edited, file, mime, encoder(mode), null, onProgress)
-            }
-            withContext(Dispatchers.IO) { removeMp4FreeSpace(file) }
-        }
-        encode(outFile, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+            val edited = EditedMediaItem.Builder(MediaItem.fromUri(input))
+                .setEffects(Effects(emptyList(), videoEffects))
+                .build()
 
-        // Since Android 12, phones raise a low bitrate to keep up a minimum quality, which can make a small video
-        // bigger than it was. They don't do that at a constant bitrate, so such a result is encoded again that way.
-        val expected = (bitrate + 128_000L) * info.durationMs / 8000
-        if (info.durationMs > 0 && (outFile.length() > expected * 13 / 10 || outFile.length() >= entry.originalSize)) {
-            val constant = File(outDir, "${entry.id}_constant.mp4")
-            try {
-                encode(constant, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
-                if (constant.length() < outFile.length()) constant.renameTo(outFile)
-            } catch (_: ExportException) {
-                // Not every encoder can; the first result stays.
-            } finally {
-                constant.delete()
-            }
-        }
+            fun encoder(mode: Int) = DefaultEncoderFactory.Builder(context)
+                .setRequestedVideoEncoderSettings(VideoEncoderSettings.Builder().setBitrate(bitrate).setBitrateMode(mode).build())
+                .setEnableFallback(true)
+                .build()
 
-        relabeled.delete()
+            outFile.delete()
+
+            // Keep the recording time (galleries sort videos by it) and location in the new file's header.
+            val dateMs = if (keepDates) info.dateMs ?: fallbackDateMs else System.currentTimeMillis()
+            val metadata = InAppMuxer.MetadataProvider { entries ->
+                entries.removeAll { it is Mp4TimestampData || it is Mp4LocationData }
+                dateMs?.let {
+                    val t = Mp4TimestampData.unixTimeToMp4TimeSeconds(it)
+                    entries.add(Mp4TimestampData(t, t))
+                }
+                info.location?.let { (lat, lon) -> entries.add(Mp4LocationData(lat, lon)) }
+            }
+            suspend fun encode(file: File, mode: Int) {
+                try {
+                    export(context, edited, file, mime, encoder(mode), InAppMuxer.Factory.Builder().setMetadataProvider(metadata).build(), onProgress)
+                } catch (e: ExportException) {
+                    // Media3's own muxer cannot handle every input; Android's muxer always can, just without the dates.
+                    export(context, edited, file, mime, encoder(mode), null, onProgress)
+                }
+                withContext(Dispatchers.IO) { removeMp4FreeSpace(file) }
+            }
+            encode(outFile, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+
+            // Since Android 12, phones raise a low bitrate to keep up a minimum quality, which can make a small video
+            // bigger than it was. They don't do that at a constant bitrate, so such a result is encoded again that way.
+            val expected = (bitrate + 128_000L) * info.durationMs / 8000
+            if (info.durationMs > 0 && (outFile.length() > expected * 13 / 10 || outFile.length() >= entry.originalSize)) {
+                val constant = File(outDir, "${entry.id}_constant.mp4")
+                try {
+                    encode(constant, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+                    if (constant.length() < outFile.length()) constant.renameTo(outFile)
+                } catch (_: ExportException) {
+                    // Not every encoder can; the first result stays.
+                } finally {
+                    constant.delete()
+                }
+            }
+        } finally {
+            relabeled.delete() // also when compressing is canceled or fails
+        }
 
         // Without this, videos with Display P3 colours look different once compressed (see keepMp4Colors).
         withContext(Dispatchers.IO) {
