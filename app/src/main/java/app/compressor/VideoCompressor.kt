@@ -113,6 +113,19 @@ object VideoCompressor {
         }
     }
 
+    /** The format of the first sound track, or null if there is none. */
+    private fun audioType(context: Context, uri: Uri): String? {
+        val ex = MediaExtractor()
+        return try {
+            ex.setDataSource(context, uri, null)
+            (0 until ex.trackCount).firstNotNullOfOrNull { i -> ex.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.takeIf { it.startsWith("audio/") } }
+        } catch (_: Exception) {
+            null
+        } finally {
+            ex.release()
+        }
+    }
+
     suspend fun compress(
         context: Context,
         entry: MediaEntry,
@@ -251,7 +264,12 @@ object VideoCompressor {
         }
 
         val outInfo = withContext(Dispatchers.IO) { runCatching { probe(context, Uri.fromFile(outFile)) }.getOrNull() }
-        return CompressResult(outFile, MimeTypes.VIDEO_MP4, outInfo?.width ?: outW, outInfo?.height ?: outH, info.width, info.height)
+        // AAC is copied as it is; anything else is converted to it.
+        val audio = withContext(Dispatchers.IO) { audioType(context, source) }
+        return CompressResult(
+            outFile, MimeTypes.VIDEO_MP4, outInfo?.width ?: outW, outInfo?.height ?: outH, info.width, info.height,
+            audioConverted = audio != null && audio != MimeTypes.AUDIO_AAC,
+        )
     }
 
     private suspend fun export(

@@ -491,6 +491,7 @@ class CompressorViewModel(app: Application) : AndroidViewModel(app) {
                         countedSavings = if (written) saved else it.countedSavings,
                         originalWidth = result.originalWidth, originalHeight = result.originalHeight,
                         originalPath = it.originalPath ?: info.path,
+                        audioConverted = result.audioConverted,
                         outputWidth = result.width, outputHeight = result.height,
                     )
                 }

@@ -28,6 +28,8 @@ data class MediaEntry(
     val originalHeight: Int = 0,
     /** Full path of the original file, once known. */
     val originalPath: String? = null,
+    /** The sound wasn't AAC, so it was converted and may sound different. Otherwise it is copied as it is. */
+    val audioConverted: Boolean = false,
     val outputWidth: Int = 0,
     val outputHeight: Int = 0,
     val error: String? = null,
@@ -77,7 +79,7 @@ enum class VideoQuality(val label: String, val bitsPerPixel: Double) {
 enum class VideoCodec(val label: String) { H264("H.264"), HEVC("H.265") }
 
 /** A compressed file in the app cache, with its size in pixels and the original's (as displayed). */
-data class CompressResult(val file: File, val mime: String, val width: Int, val height: Int, val originalWidth: Int, val originalHeight: Int)
+data class CompressResult(val file: File, val mime: String, val width: Int, val height: Int, val originalWidth: Int, val originalHeight: Int, val audioConverted: Boolean = false)
 
 /** What GIFs become: a smaller GIF, an animated WebP (still loops), or an MP4 (smallest, plays as a video). */
 enum class GifOutput(val label: String) { GIF("GIF"), WEBP("WebP"), MP4("MP4") }

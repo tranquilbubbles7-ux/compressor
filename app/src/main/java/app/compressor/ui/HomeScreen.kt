@@ -671,6 +671,7 @@ private fun ItemRow(
 @Composable
 private fun Resolution(entry: MediaEntry) {
     resolutionChange(entry)?.let { Muted(it) }
+    if (entry.audioConverted) Muted("Audio converted")
 }
 
 @Composable

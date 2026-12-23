@@ -3,7 +3,6 @@
 package app.compressor.ui
 
 import android.app.Activity
-import android.content.Context
 import android.graphics.Matrix
 import android.graphics.Rect
 import android.net.Uri
@@ -45,7 +44,6 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
@@ -59,6 +57,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -80,6 +79,8 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.PointerInputScope
@@ -88,6 +89,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -176,10 +178,13 @@ private const val DOUBLE_TAP_MS = 200L
  * Taps and double-taps, where a double-tap doesn't run [onTap] at all, so what it toggles stays as it was. [onTap]
  * therefore waits [DOUBLE_TAP_MS] for that second tap.
  */
-internal suspend fun PointerInputScope.detectTapKeepingState(onTap: () -> Unit, onDoubleTap: (Offset) -> Unit) = coroutineScope {
+internal suspend fun PointerInputScope.detectTapKeepingState(
+    onTap: () -> Unit, onLongPress: ((Offset) -> Unit)? = null, onDoubleTap: (Offset) -> Unit,
+) = coroutineScope {
     var waiting: Job? = null
     var second = false
     detectTapGestures(
+        onLongPress = onLongPress,
         onPress = {
             second = waiting?.isActive == true
             if (second) waiting?.cancel()
@@ -342,7 +347,7 @@ private fun HelpDialog(entry: MediaEntry, onDismiss: () -> Unit) {
                 Text("• Tap 2.5× to reset zoom")
                 if (entry.kind == MediaKind.VIDEO) {
                     Text("• Tap 1× for slow motion")
-                    Text("• Speaker button (slider view): hear the side that shows more")
+                    if (entry.audioConverted) Text("• Sound: the side that shows more. Side by side, long-press one.")
                 }
             }
         },
@@ -574,7 +579,13 @@ private fun SliderCompare(zoom: ZoomState, bars: Bars, content: @Composable BoxS
  * covers both panes, so a pinch can start with a finger on each. [aspect] is the picture's width/height.
  */
 @Composable
-private fun SideBySide(zoom: ZoomState, aspect: Float, bars: Bars, first: @Composable () -> Unit, second: @Composable () -> Unit) {
+private fun SideBySide(
+    zoom: ZoomState, aspect: Float, bars: Bars, first: @Composable () -> Unit, second: @Composable () -> Unit,
+    /** Which pane has the outline that says it is the one heard: true the second, null neither. */
+    outlined: Boolean? = null,
+    /** A long press on a pane, told whether it was the second. */
+    onLongPress: ((Boolean) -> Unit)? = null,
+) {
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         val a = if (aspect > 0f) aspect else 16f / 9f
         val sideways = a < 1f
@@ -603,6 +614,15 @@ private fun SideBySide(zoom: ZoomState, aspect: Float, bars: Bars, first: @Compo
             Offset(p.x, if (p.y >= step) p.y - step else p.y)
         }
 
+        // The gesture code below is only started again when the layout changes: it calls the latest function.
+        val longPress by rememberUpdatedState(onLongPress)
+        val outline = MaterialTheme.colorScheme.primary
+        fun Modifier.pane(isSecond: Boolean) = size(paneW, paneH).clipToBounds()
+            .drawWithContent {
+                drawContent()
+                if (outlined == isSecond) drawRect(outline, style = Stroke(3.dp.toPx()))
+            }
+
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             val pairW = if (sideways) paneW * 2 + gap else paneW
             Box(Modifier.width(pairW).height(labelSpace), contentAlignment = Alignment.BottomStart) {
@@ -611,13 +631,13 @@ private fun SideBySide(zoom: ZoomState, aspect: Float, bars: Bars, first: @Compo
             Box {
                 if (sideways) {
                     Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        Box(Modifier.size(paneW, paneH).clipToBounds()) { first() }
-                        Box(Modifier.size(paneW, paneH).clipToBounds()) { second() }
+                        Box(Modifier.pane(false)) { first() }
+                        Box(Modifier.pane(true)) { second() }
                     }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(gap)) {
-                        Box(Modifier.size(paneW, paneH).clipToBounds()) { first() }
-                        Box(Modifier.size(paneW, paneH).clipToBounds()) { second() }
+                        Box(Modifier.pane(false)) { first() }
+                        Box(Modifier.pane(true)) { second() }
                     }
                 }
                 Box(
@@ -627,7 +647,10 @@ private fun SideBySide(zoom: ZoomState, aspect: Float, bars: Bars, first: @Compo
                             detectTransformGestures { c, pan, z, _ -> zoom.transform(toPane(c), pan, z) }
                         }
                         .pointerInput(zoom, sideways, step) {
-                            detectTapKeepingState(bars.toggle) { zoom.doubleTap(toPane(it)) }
+                            detectTapKeepingState(
+                                bars.toggle,
+                                onLongPress = if (onLongPress == null) null else { p: Offset -> longPress?.invoke((if (sideways) p.x else p.y) >= step) },
+                            ) { zoom.doubleTap(toPane(it)) }
                         },
                 )
             }
@@ -657,8 +680,8 @@ private fun Label(text: String, modifier: Modifier) {
 private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState, bars: Bars) {
     val context = LocalContext.current
     // Both pictures play without sound, so they run on the same clock: a player with sound goes by the audio device's,
-    // which starts late and wanders. The sound comes from players of its own, which follow them: the original's and the
-    // compressed file's run together, and only one of them is turned up, so changing over is immediate.
+    // which starts late and wanders. The sound comes from players of its own, which follow them. If the sound was
+    // converted, the compressed file's runs along with the original's and only one is turned up, so changing is immediate.
     fun player(source: Uri, without: Int) = ExoPlayer.Builder(context).build().apply {
         setMediaItem(MediaItem.fromUri(source))
         setSeekParameters(SeekParameters.EXACT)
@@ -669,20 +692,23 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
     val compressed = remember(entry.id) { player(Uri.fromFile(File(entry.outputFile!!)), without = C.TRACK_TYPE_AUDIO) }
     val sound = remember(entry.id) { player(entry.originalSource(), without = C.TRACK_TYPE_VIDEO) }
     val otherSound = remember(entry.id) {
-        player(Uri.fromFile(File(entry.outputFile!!)), without = C.TRACK_TYPE_VIDEO).apply { volume = 0f }
+        if (!entry.audioConverted) null
+        else player(Uri.fromFile(File(entry.outputFile!!)), without = C.TRACK_TYPE_VIDEO).apply { volume = 0f }
     }
-    val sounds = listOf(sound, otherSound)
+    val sounds = listOfNotNull(sound, otherSound)
     fun loading() = sounds.any { it.playbackState == Player.STATE_BUFFERING }
 
-    // "Priority sound": in the slider view, hear the side there is more of. Remembered between comparisons.
-    val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
-    var followSlider by remember { mutableStateOf(prefs.getBoolean("priority_sound", false)) }
+    // Which side is heard, if they differ: in the slider view the one there is more of, side by side the one picked
+    // with a long press. The original to begin with.
     var mostlyCompressed by remember { mutableStateOf(false) }
-    val hearCompressed = followSlider && !sideBySide && mostlyCompressed
+    var pickedCompressed by rememberSaveable { mutableStateOf(false) }
+    val hearCompressed = otherSound != null && if (sideBySide) pickedCompressed else mostlyCompressed
     LaunchedEffect(hearCompressed) {
         sound.volume = if (hearCompressed) 0f else 1f
-        otherSound.volume = if (hearCompressed) 1f else 0f
+        otherSound?.volume = if (hearCompressed) 1f else 0f
     }
+    val haptics = LocalHapticFeedback.current
+
     var aspect by remember { mutableFloatStateOf(16f / 9f) }
     var playing by remember { mutableStateOf(false) }
     var position by remember { mutableLongStateOf(0L) }
@@ -798,6 +824,11 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
                     zoom, aspect, bars,
                     first = { VideoSurface(original, aspect, zoom, clipLeft = null) },
                     second = { VideoSurface(compressed, aspect, zoom, clipLeft = null) },
+                    outlined = if (otherSound == null) null else pickedCompressed,
+                    onLongPress = if (otherSound == null) null else { second ->
+                        pickedCompressed = second
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    },
                 )
             } else {
                 SliderCompare(zoom, bars) { divider ->
@@ -835,10 +866,6 @@ private fun VideoCompare(entry: MediaEntry, sideBySide: Boolean, zoom: ZoomState
                 compressed.playbackParameters = params
                 sounds.forEach { it.playbackParameters = params }
             }) { Text(if (speed == 1f) "1×" else "${speed}×") }
-            if (!sideBySide) ModeButton(Icons.AutoMirrored.Filled.VolumeUp, "Priority sound", selected = followSlider) {
-                followSlider = !followSlider
-                prefs.edit().putBoolean("priority_sound", followSlider).apply()
-            }
         } }
         Spacer(Modifier.height(2.dp))
     }
