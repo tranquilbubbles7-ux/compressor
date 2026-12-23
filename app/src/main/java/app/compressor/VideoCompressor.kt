@@ -8,6 +8,7 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
@@ -201,16 +202,24 @@ object VideoCompressor {
                 }
                 info.location?.let { (lat, lon) -> entries.add(Mp4LocationData(lat, lon)) }
             }
-            suspend fun encode(file: File, mode: Int) {
+            // One bar over both encodes below: the first takes half if a second is likely, which is when the bitrate is
+        // under Android's minimum (about 2.25 bits a second per pixel), else nearly all of it. It never goes back.
+        val twiceLikely = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && bitrate < outW * outH * 2.25
+        var reached = 0f
+        suspend fun encode(file: File, mode: Int, from: Float, to: Float) {
+            val report: (Float) -> Unit = { p ->
+                reached = maxOf(reached, from + (to - from) * p)
+                onProgress(reached)
+            }
                 try {
-                    export(context, edited, file, mime, encoder(mode), InAppMuxer.Factory.Builder().setMetadataProvider(metadata).build(), onProgress)
+                    export(context, edited, file, mime, encoder(mode), InAppMuxer.Factory.Builder().setMetadataProvider(metadata).build(), report)
                 } catch (e: ExportException) {
                     // Media3's own muxer cannot handle every input; Android's muxer always can, just without the dates.
-                    export(context, edited, file, mime, encoder(mode), null, onProgress)
+                    export(context, edited, file, mime, encoder(mode), null, report)
                 }
                 withContext(Dispatchers.IO) { removeMp4FreeSpace(file) }
             }
-            encode(outFile, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
+            encode(outFile, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR, 0f, if (twiceLikely) 0.5f else 0.9f)
 
             // Since Android 12, phones raise a low bitrate to keep up a minimum quality, which can make a small video
             // bigger than it was. They don't do that at a constant bitrate, so such a result is encoded again that way.
@@ -218,7 +227,7 @@ object VideoCompressor {
             if (info.durationMs > 0 && (outFile.length() > expected * 13 / 10 || outFile.length() >= entry.originalSize)) {
                 val constant = File(outDir, "${entry.id}_constant.mp4")
                 try {
-                    encode(constant, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+                    encode(constant, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR, reached, 1f)
                     if (constant.length() < outFile.length()) constant.renameTo(outFile)
                 } catch (_: ExportException) {
                     // Not every encoder can; the first result stays.

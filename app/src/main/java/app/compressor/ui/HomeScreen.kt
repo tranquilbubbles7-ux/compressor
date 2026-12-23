@@ -602,7 +602,9 @@ private fun ItemRow(
                     ItemStatus.RUNNING -> {
                         Muted("${formatSize(entry.originalSize)} · compressing…")
                         Spacer(Modifier.height(6.dp))
-                        if (entry.kind != MediaKind.IMAGE && entry.progress > 0f) {
+                        // Videos and GIFs report how far they are, from zero on: the moving bar in its place until the first
+                        // figure looked like a second bar that started over. Photos report nothing.
+                        if (entry.kind != MediaKind.IMAGE) {
                             ProgressBar(progress = { entry.progress }, modifier = Modifier.fillMaxWidth())
                         } else {
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
